@@ -133,6 +133,21 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         background-color: var(--sh-sidebar) !important;
         border-right: 1px solid var(--sh-border) !important;
       }}
+      [data-testid="stSidebarContent"],
+      [data-testid="stSidebarUserContent"] {{
+        padding-top: 0.75rem !important;
+        padding-bottom: 0.85rem !important;
+      }}
+      [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{
+        gap: 0.38rem !important;
+      }}
+      [data-testid="stSidebar"] hr {{
+        margin: 0.28rem 0 !important;
+        border-color: var(--sh-border) !important;
+      }}
+      [data-testid="stSidebar"] [data-testid="stCaptionContainer"] {{
+        margin-bottom: 0 !important;
+      }}
 
       [data-testid="stSidebar"] p,
       [data-testid="stSidebar"] label,
@@ -141,9 +156,18 @@ def apply_theme(theme_name: str) -> dict[str, str]:
       }}
 
       .block-container {{
-        padding-top: 2.6rem !important;
-        padding-bottom: 2.5rem !important;
-        max-width: 1120px !important;
+        padding-top: 1.85rem !important;
+        padding-bottom: 1.25rem !important;
+        padding-left: 1.5rem !important;
+        padding-right: 1.5rem !important;
+        max-width: 1420px !important;
+      }}
+      [data-testid="stMain"] [data-testid="stVerticalBlock"] {{
+        gap: 0.52rem !important;
+      }}
+      [data-testid="stWidgetLabel"] {{
+        margin-bottom: 0.12rem !important;
+        min-height: 0 !important;
       }}
 
       h1, h2, h3, h4, h5, h6 {{
@@ -164,21 +188,21 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 0.35rem 0 0.85rem 0;
+        padding: 0.15rem 0 0.45rem 0;
         border-bottom: 1px solid var(--sh-border);
-        margin-bottom: 0.85rem;
+        margin-bottom: 0.15rem;
       }}
       .sh-brand-title {{
-        font-size: 1.08rem;
+        font-size: 1.04rem;
         font-weight: 700;
         letter-spacing: -0.02em;
         color: var(--sh-text);
       }}
       .sh-brand-sub {{
-        font-size: 0.72rem;
+        font-size: 0.7rem;
         color: var(--sh-muted);
         font-family: 'JetBrains Mono', monospace;
-        margin-top: 2px;
+        margin-top: 1px;
       }}
 
       /* Page header */
@@ -186,30 +210,30 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         display: flex;
         align-items: flex-end;
         justify-content: space-between;
-        gap: 1rem;
-        margin-bottom: 1.1rem;
-        padding-bottom: 0.75rem;
+        gap: 0.75rem;
+        margin-bottom: 0.35rem;
+        padding-bottom: 0.42rem;
         border-bottom: 1px solid var(--sh-border);
       }}
       .sh-page-title {{
-        font-size: 1.45rem;
+        font-size: 1.32rem;
         font-weight: 700;
         margin: 0;
-        line-height: 1.2;
+        line-height: 1.18;
         color: var(--sh-text);
       }}
       .sh-page-sub {{
-        font-size: 0.86rem;
+        font-size: 0.82rem;
         color: var(--sh-muted);
-        margin: 0.25rem 0 0 0;
+        margin: 0.15rem 0 0 0;
       }}
 
       /* Compact KPI Metric Strip */
       .sh-kpi-grid {{
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 0.7rem;
-        margin-bottom: 1.15rem;
+        gap: 0.55rem;
+        margin-bottom: 0.35rem;
       }}
       @media (max-width: 768px) {{
         .sh-kpi-grid {{
@@ -219,36 +243,36 @@ def apply_theme(theme_name: str) -> dict[str, str]:
       .sh-kpi-card {{
         background: var(--sh-surface);
         border: 1px solid var(--sh-border);
-        border-radius: 10px;
-        padding: 0.72rem 0.9rem;
+        border-radius: 9px;
+        padding: 0.48rem 0.75rem;
       }}
       .sh-kpi-label {{
-        font-size: 0.71rem;
+        font-size: 0.68rem;
         font-weight: 600;
         text-transform: uppercase;
         letter-spacing: 0.06em;
         color: var(--sh-muted);
       }}
       .sh-kpi-value {{
-        font-size: 1.38rem;
+        font-size: 1.22rem;
         font-weight: 700;
         color: var(--sh-text);
-        margin-top: 0.18rem;
+        margin-top: 0.08rem;
         font-variant-numeric: tabular-nums;
       }}
       .sh-kpi-sub {{
-        font-size: 0.74rem;
+        font-size: 0.71rem;
         color: var(--sh-muted);
-        margin-top: 0.1rem;
+        margin-top: 0.04rem;
       }}
 
       /* High-contrast Flashcard Stage */
       .sh-flashcard {{
         background: var(--sh-surface);
         border: 1px solid var(--sh-border-strong);
-        border-radius: 14px;
-        padding: 1.5rem 1.75rem;
-        min-height: 290px;
+        border-radius: 13px;
+        padding: 1.05rem 1.35rem;
+        min-height: 215px;
         display: flex;
         flex-direction: column;
         justify-content: space-between;
@@ -256,7 +280,7 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         cursor: pointer;
         transition: border-color 140ms ease, transform 140ms ease;
         user-select: text;
-        margin-bottom: 0.8rem;
+        margin-bottom: 0.3rem;
       }}
       .sh-flashcard:hover {{
         border-color: var(--sh-accent);
@@ -266,8 +290,8 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         align-items: center;
         justify-content: space-between;
         flex-wrap: wrap;
-        gap: 0.45rem;
-        margin-bottom: 1.1rem;
+        gap: 0.4rem;
+        margin-bottom: 0.55rem;
       }}
       .sh-pill-row {{
         display: flex;
@@ -315,80 +339,80 @@ def apply_theme(theme_name: str) -> dict[str, str]:
 
       .sh-card-center {{
         text-align: center;
-        padding: 1.5rem 0.5rem;
+        padding: 0.85rem 0.5rem;
       }}
       .sh-term {{
-        font-size: 2.25rem;
+        font-size: 2rem;
         font-weight: 700;
         letter-spacing: -0.03em;
         color: var(--sh-text);
-        line-height: 1.2;
-        margin-bottom: 0.75rem;
+        line-height: 1.18;
+        margin-bottom: 0.45rem;
       }}
       .sh-front-meaning {{
-        font-size: 1.05rem;
+        font-size: 1rem;
         color: var(--sh-muted);
-        max-width: 660px;
-        margin: 0 auto 1.25rem auto;
-        line-height: 1.55;
+        max-width: 720px;
+        margin: 0 auto 0.75rem auto;
+        line-height: 1.48;
       }}
       .sh-tr-meaning {{
-        font-size: 1.32rem;
+        font-size: 1.24rem;
         font-weight: 700;
         color: var(--sh-accent-text);
-        margin-bottom: 0.85rem;
-        line-height: 1.35;
+        margin-bottom: 0.6rem;
+        line-height: 1.32;
       }}
       .sh-term-course {{
-        font-size: 1.38rem;
+        font-size: 1.32rem;
         font-weight: 600;
         color: var(--sh-text);
-        line-height: 1.42;
+        line-height: 1.38;
       }}
       .sh-flip-hint {{
-        margin-top: 1rem;
-        font-size: 0.82rem;
+        margin-top: 0.55rem;
+        font-size: 0.8rem;
         color: var(--sh-muted);
       }}
 
       .sh-back-body {{
-        padding: 0.3rem 0 0.6rem 0;
+        padding: 0.15rem 0 0.35rem 0;
       }}
       .sh-back-term {{
-        font-size: 1.35rem;
+        font-size: 1.25rem;
         font-weight: 700;
         color: var(--sh-text);
-        margin-bottom: 0.55rem;
+        margin-bottom: 0.35rem;
       }}
       .sh-section-label {{
-        font-size: 0.7rem;
+        font-size: 0.68rem;
         font-weight: 600;
         text-transform: uppercase;
         letter-spacing: 0.08em;
         color: var(--sh-muted);
-        margin-top: 0.75rem;
-        margin-bottom: 0.25rem;
+        margin-top: 0.5rem;
+        margin-bottom: 0.18rem;
       }}
       .sh-meaning {{
-        font-size: 1.08rem;
-        line-height: 1.5;
+        font-size: 1.02rem;
+        line-height: 1.45;
         color: var(--sh-text);
         font-weight: 500;
       }}
       .sh-example-box {{
-        margin-top: 0.4rem;
-        padding: 0.68rem 0.9rem;
+        margin-top: 0.3rem;
+        padding: 0.52rem 0.78rem;
         border-left: 3px solid var(--sh-accent);
         background: var(--sh-surface-alt);
         border-radius: 0 8px 8px 0;
-        font-size: 0.95rem;
-        line-height: 1.5;
+        font-size: 0.92rem;
+        line-height: 1.45;
         color: var(--sh-text);
       }}
       .sh-notes-text {{
-        font-size: 0.88rem;
+        font-size: 0.84rem;
         color: var(--sh-muted);
-        line-height: 1.48;
+        line-height: 1.42;
       }}
 
       .sh-card-footer {{
@@ -396,11 +420,11 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         align-items: center;
         justify-content: space-between;
         flex-wrap: wrap;
-        gap: 0.5rem;
-        padding-top: 0.85rem;
+        gap: 0.45rem;
+        padding-top: 0.55rem;
         border-top: 1px solid var(--sh-border);
-        margin-top: 0.85rem;
-        font-size: 0.75rem;
+        margin-top: 0.55rem;
+        font-size: 0.74rem;
         color: var(--sh-muted);
       }}
       .sh-kbd {{
@@ -940,21 +964,27 @@ def apply_theme(theme_name: str) -> dict[str, str]:
       [data-testid="stFileUploaderDropzone"] * {{
         color: var(--sh-input-text) !important;
       }}
+      [data-testid="stSidebar"] [data-testid="stExpander"] summary {{
+        padding: 0.48rem 0.72rem !important;
+      }}
       [data-testid="stSidebar"] [data-testid="stExpanderDetails"] {{
-        padding: 0.65rem 0.65rem !important;
+        padding: 0.55rem 0.55rem !important;
       }}
       [data-testid="stSidebar"] [data-testid="stForm"] {{
-        padding: 0.55rem !important;
+        padding: 0.5rem !important;
         border: 1px solid var(--sh-border) !important;
         border-radius: 8px !important;
       }}
       [data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] {{
-        gap: 0.65rem !important;
-        flex-wrap: nowrap !important;
+        gap: 0.26rem !important;
       }}
       [data-testid="stSidebar"] [data-testid="stRadio"] label p {{
         white-space: nowrap !important;
         word-break: normal !important;
+      }}
+      [data-testid="stSidebar"] button {{
+        padding: 0.36rem 0.5rem !important;
+        font-size: 0.82rem !important;
       }}
       [data-testid="stSidebar"] button p {{
         white-space: nowrap !important;

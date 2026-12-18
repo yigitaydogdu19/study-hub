@@ -166,6 +166,7 @@ def _init_session_defaults() -> None:
         "supabase_session": None,
         "cloud_state": None,
         "supabase_sync_status": "",
+        "sb_auth_mode": "login",
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -546,16 +547,30 @@ def _render_sidebar(
                     st.rerun()
             else:
                 st.caption(tr(ui_lang, "cloud_guest_hint"))
-                auth_mode = st.radio(
-                    "Auth Mode",
-                    options=["login", "signup"],
-                    horizontal=True,
-                    format_func=lambda m: (
-                        tr(ui_lang, "cloud_tab_login") if m == "login" else tr(ui_lang, "cloud_tab_signup")
-                    ),
-                    key="sb_auth_mode",
-                    label_visibility="collapsed",
-                )
+                auth_mode = st.session_state.get("sb_auth_mode", "login")
+                if auth_mode not in ("login", "signup"):
+                    auth_mode = "login"
+                auth_sw = st.columns(2)
+                with auth_sw[0]:
+                    if st.button(
+                        tr(ui_lang, "cloud_tab_login"),
+                        key="btn_sb_mode_login",
+                        type="primary" if auth_mode == "login" else "secondary",
+                        width="stretch",
+                    ):
+                        if auth_mode != "login":
+                            st.session_state["sb_auth_mode"] = "login"
+                            st.rerun()
+                with auth_sw[1]:
+                    if st.button(
+                        tr(ui_lang, "cloud_tab_signup"),
+                        key="btn_sb_mode_signup",
+                        type="primary" if auth_mode == "signup" else "secondary",
+                        width="stretch",
+                    ):
+                        if auth_mode != "signup":
+                            st.session_state["sb_auth_mode"] = "signup"
+                            st.rerun()
                 if auth_mode == "login":
                     with st.form("sb_login_form"):
                         in_email = st.text_input(
