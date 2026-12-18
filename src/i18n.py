@@ -208,9 +208,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "courses_subtitle": "İzole ders ad alanları (`data/courses/<slug>/`) — dil kartları ve tekrar kuyruklarıyla asla karışmaz",
         "courses_badge": "{n} aktif modül",
         # Supabase Cloud Account
-        "cloud_expander": "☁ Hesap & Bulut",
-        "cloud_signed_in_as": "Hesap: **{email}**",
-        "cloud_sync_now": "↻ Buluta Eşitle",
+        "cloud_expander": "☁ Hesap",
+        "cloud_auth_subtitle": "Devam etmek için giriş yapın veya yeni hesap oluşturun.",
         "cloud_sign_out": "Çıkış Yap",
         "cloud_tab_login": "Giriş Yap",
         "cloud_tab_signup": "Kayıt Ol",
@@ -218,8 +217,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "cloud_password": "Şifre",
         "cloud_login_btn": "Giriş Yap",
         "cloud_signup_btn": "Kayıt Ol",
-        "cloud_guest_hint": "Bulut kaydı için giriş yapın.",
-        "cloud_not_configured": "Bulut senkronizasyonu için Secrets içine `SUPABASE_URL` ve `SUPABASE_KEY` ekleyin (şu an yerel mod aktif).",
+        "cloud_not_configured": "Supabase bağlantısı yapılandırılmadı. Streamlit Secrets içine `SUPABASE_URL` ve `SUPABASE_KEY` ekleyin.",
     },
     "en": {
         "ui_language": "Interface Language",
@@ -387,9 +385,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "courses_subtitle": "Isolated per-course namespaces (`data/courses/<slug>/`) — never mixed with language flashcards or vocab review queues",
         "courses_badge": "{n} active modules",
         # Supabase Cloud Account
-        "cloud_expander": "☁ Account & Cloud",
-        "cloud_signed_in_as": "Account: **{email}**",
-        "cloud_sync_now": "↻ Sync Now",
+        "cloud_expander": "☁ Account",
+        "cloud_auth_subtitle": "Sign in or create an account to access your workspace.",
         "cloud_sign_out": "Sign Out",
         "cloud_tab_login": "Sign In",
         "cloud_tab_signup": "Sign Up",
@@ -397,8 +394,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "cloud_password": "Password",
         "cloud_login_btn": "Sign In",
         "cloud_signup_btn": "Sign Up",
-        "cloud_guest_hint": "Sign in to sync to the cloud.",
-        "cloud_not_configured": "Add `SUPABASE_URL` and `SUPABASE_KEY` in Secrets to enable cloud sync (offline local mode active).",
+        "cloud_not_configured": "Supabase is not configured. Add `SUPABASE_URL` and `SUPABASE_KEY` in Streamlit Secrets.",
     },
 }
 

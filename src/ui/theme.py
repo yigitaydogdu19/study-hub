@@ -156,14 +156,16 @@ def apply_theme(theme_name: str) -> dict[str, str]:
       }}
 
       .block-container {{
-        padding-top: 1.85rem !important;
-        padding-bottom: 1.25rem !important;
+        padding-top: 2.2rem !important;
+        padding-bottom: 1.2rem !important;
         padding-left: 1.5rem !important;
         padding-right: 1.5rem !important;
-        max-width: 1420px !important;
+        max-width: 1080px !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
       }}
       [data-testid="stMain"] [data-testid="stVerticalBlock"] {{
-        gap: 0.52rem !important;
+        gap: 0.48rem !important;
       }}
       [data-testid="stWidgetLabel"] {{
         margin-bottom: 0.12rem !important;
@@ -271,8 +273,8 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         background: var(--sh-surface);
         border: 1px solid var(--sh-border-strong);
         border-radius: 13px;
-        padding: 1.05rem 1.35rem;
-        min-height: 215px;
+        padding: 1rem 1.3rem;
+        min-height: 200px;
         display: flex;
         flex-direction: column;
         justify-content: space-between;
@@ -280,7 +282,7 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         cursor: pointer;
         transition: border-color 140ms ease, transform 140ms ease;
         user-select: text;
-        margin-bottom: 0.3rem;
+        margin-bottom: 0.25rem;
       }}
       .sh-flashcard:hover {{
         border-color: var(--sh-accent);
@@ -444,6 +446,37 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         border-radius: 10px;
         padding: 1rem 1.15rem;
         margin-bottom: 0.85rem;
+      }}
+      .sh-account-email {{
+        background: var(--sh-surface-alt);
+        border: 1px solid var(--sh-border);
+        border-radius: 7px;
+        padding: 0.38rem 0.55rem;
+        font-size: 0.78rem;
+        font-weight: 500;
+        color: var(--sh-text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        margin-bottom: 0.3rem;
+      }}
+      .sh-auth-header {{
+        text-align: center;
+        padding: 0.25rem 0 0.75rem 0;
+        border-bottom: 1px solid var(--sh-border);
+        margin-bottom: 0.65rem;
+      }}
+      .sh-auth-title {{
+        font-size: 1.4rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: var(--sh-text);
+        margin: 0;
+      }}
+      .sh-auth-sub {{
+        font-size: 0.84rem;
+        color: var(--sh-muted);
+        margin: 0.28rem 0 0 0;
       }}
 
       /* ================================================================
@@ -998,6 +1031,79 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         width: 100% !important;
         max-width: 100% !important;
         overflow-x: hidden !important;
+      }}
+
+      /* ================================================================
+         MOBILE RESPONSIVE RULES (<= 768px) — Zero Horizontal Scroll
+         ================================================================ */
+      @media (max-width: 768px) {{
+        html, body, [data-testid="stAppViewContainer"], .stApp, [data-testid="stMain"] {{
+          overflow-x: hidden !important;
+          max-width: 100vw !important;
+        }}
+        .block-container {{
+          max-width: 100% !important;
+          padding-top: 2.8rem !important;
+          padding-left: 0.75rem !important;
+          padding-right: 0.75rem !important;
+          padding-bottom: 1.25rem !important;
+        }}
+        [data-testid="stMain"] [data-testid="stVerticalBlock"] {{
+          gap: 0.42rem !important;
+        }}
+        .sh-page-header {{
+          flex-direction: column;
+          align-items: flex-start;
+          gap: 0.35rem;
+          padding-bottom: 0.45rem;
+        }}
+        .sh-page-title {{
+          font-size: 1.18rem;
+        }}
+        .sh-page-sub {{
+          font-size: 0.78rem;
+        }}
+        .sh-kpi-grid {{
+          grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+          gap: 0.45rem !important;
+        }}
+        .sh-kpi-card {{
+          padding: 0.45rem 0.62rem;
+        }}
+        .sh-kpi-value {{
+          font-size: 1.12rem;
+        }}
+        .sh-flashcard {{
+          padding: 0.85rem 0.9rem;
+          min-height: 180px;
+          border-radius: 11px;
+        }}
+        .sh-term {{
+          font-size: 1.55rem;
+          word-break: break-word;
+        }}
+        .sh-front-meaning {{
+          font-size: 0.92rem;
+          line-height: 1.42;
+        }}
+        .sh-tr-meaning {{
+          font-size: 1.12rem;
+        }}
+        .sh-card-footer {{
+          flex-direction: column;
+          align-items: flex-start;
+          gap: 0.28rem;
+          font-size: 0.72rem;
+        }}
+        [data-testid="stButton"] button,
+        [data-testid="stDownloadButton"] button,
+        [data-testid="stFormSubmitButton"] button {{
+          font-size: 0.8rem !important;
+          padding: 0.4rem 0.48rem !important;
+          white-space: normal !important;
+          word-break: keep-all !important;
+          line-height: 1.2 !important;
+        }}
       }}
     </style>
     """
