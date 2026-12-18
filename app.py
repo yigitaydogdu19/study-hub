@@ -298,6 +298,7 @@ def _render_sidebar(
             options=lang_codes,
             index=lang_codes.index(active_lang),
             format_func=_format_lang,
+            placeholder="Seçin..." if ui_lang == "tr" else "Choose an option",
         )
         if selected_lang != active_lang:
             prefs["active_language"] = selected_lang
@@ -601,6 +602,7 @@ def _render_study_workspace(
             tr(ui_lang, "study_scope"),
             options=list(STUDY_SCOPE_IDS),
             format_func=lambda sid: scope_labels[sid],
+            placeholder="Seçin..." if ui_lang == "tr" else "Choose an option",
             key="study_mode",
         )
     with ctrl_top[1]:

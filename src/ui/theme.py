@@ -141,7 +141,7 @@ def apply_theme(theme_name: str) -> dict[str, str]:
       }}
 
       .block-container {{
-        padding-top: 1.5rem !important;
+        padding-top: 2.6rem !important;
         padding-bottom: 2.5rem !important;
         max-width: 1120px !important;
       }}
@@ -423,12 +423,15 @@ def apply_theme(theme_name: str) -> dict[str, str]:
       }}
 
       /* ================================================================
-         ALL BUTTONS (Main + Sidebar + Download + Form Submit)
+         ALL BUTTONS (Main + Sidebar + Tooltip-Wrapped + Download + Form)
          High-contrast override for Streamlit 1.50+ data-testid structure
          ================================================================ */
       [data-testid="stButton"] button,
       [data-testid="stDownloadButton"] button,
       [data-testid="stFormSubmitButton"] button,
+      [data-testid="stTooltipHoverTarget"] button,
+      button[data-testid="stBaseButton-secondary"],
+      button[data-testid="stBaseButton-secondaryFormSubmit"],
       [data-testid="stBaseButton-secondary"],
       [data-testid="stBaseButton-secondaryFormSubmit"],
       .stButton button,
@@ -447,6 +450,9 @@ def apply_theme(theme_name: str) -> dict[str, str]:
       [data-testid="stButton"] button *,
       [data-testid="stDownloadButton"] button *,
       [data-testid="stFormSubmitButton"] button *,
+      [data-testid="stTooltipHoverTarget"] button *,
+      button[data-testid="stBaseButton-secondary"] *,
+      button[data-testid="stBaseButton-secondaryFormSubmit"] *,
       [data-testid="stBaseButton-secondary"] *,
       [data-testid="stBaseButton-secondaryFormSubmit"] * {{
         color: var(--sh-input-text) !important;
@@ -455,14 +461,19 @@ def apply_theme(theme_name: str) -> dict[str, str]:
       [data-testid="stButton"] button:hover,
       [data-testid="stDownloadButton"] button:hover,
       [data-testid="stFormSubmitButton"] button:hover,
-      [data-testid="stBaseButton-secondary"]:hover,
-      [data-testid="stBaseButton-secondaryFormSubmit"]:hover {{
+      [data-testid="stTooltipHoverTarget"] button:hover,
+      button[data-testid="stBaseButton-secondary"]:hover,
+      button[data-testid="stBaseButton-secondaryFormSubmit"]:hover {{
         border-color: var(--sh-accent) !important;
         background-color: var(--sh-input-bg-alt) !important;
         color: var(--sh-input-text) !important;
       }}
 
-      /* Primary Buttons */
+      /* Primary Buttons (including tooltip-wrapped primary buttons) */
+      [data-testid="stTooltipHoverTarget"] button[data-testid="stBaseButton-primary"],
+      [data-testid="stTooltipHoverTarget"] button[kind="primary"],
+      button[data-testid="stBaseButton-primary"],
+      button[data-testid="stBaseButton-primaryFormSubmit"],
       [data-testid="stBaseButton-primary"],
       [data-testid="stBaseButton-primaryFormSubmit"],
       [data-testid="stButton"] button[kind="primary"],
@@ -473,6 +484,10 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         color: #111827 !important;
         border: 1px solid var(--sh-accent) !important;
       }}
+      [data-testid="stTooltipHoverTarget"] button[data-testid="stBaseButton-primary"] *,
+      [data-testid="stTooltipHoverTarget"] button[kind="primary"] *,
+      button[data-testid="stBaseButton-primary"] *,
+      button[data-testid="stBaseButton-primaryFormSubmit"] *,
       [data-testid="stBaseButton-primary"] *,
       [data-testid="stBaseButton-primaryFormSubmit"] *,
       [data-testid="stButton"] button[kind="primary"] *,
@@ -481,8 +496,8 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         color: #111827 !important;
         fill: #111827 !important;
       }}
-      [data-testid="stBaseButton-primary"]:hover,
-      [data-testid="stBaseButton-primaryFormSubmit"]:hover {{
+      button[data-testid="stBaseButton-primary"]:hover,
+      button[data-testid="stBaseButton-primaryFormSubmit"]:hover {{
         filter: brightness(1.06);
       }}
 
@@ -540,8 +555,78 @@ def apply_theme(theme_name: str) -> dict[str, str]:
       }}
 
       /* ================================================================
-         SELECTBOX & MULTISELECT (Main + Sidebar + Inner BaseWeb Layers)
+         SELECTBOX & MULTISELECT (React Aria ComboBox in Streamlit 1.68+
+         + BaseWeb fallback for older Streamlit 1.x runtimes)
          ================================================================ */
+      [data-testid="stSelectbox"] div.react-aria-ComboBox,
+      [data-testid="stMultiSelect"] div.react-aria-ComboBox,
+      div.react-aria-ComboBox[data-rac] {{
+        background-color: transparent !important;
+        color: var(--sh-input-text) !important;
+      }}
+      [data-testid="stSelectbox"] div[role="group"],
+      [data-testid="stMultiSelect"] div[role="group"],
+      div.react-aria-ComboBox[data-rac] > div[role="group"] {{
+        background-color: var(--sh-input-bg) !important;
+        border: 1px solid var(--sh-input-border) !important;
+        color: var(--sh-input-text) !important;
+        border-radius: 8px !important;
+      }}
+      [data-testid="stSelectbox"] div[role="group"]:focus-within,
+      [data-testid="stMultiSelect"] div[role="group"]:focus-within,
+      div.react-aria-ComboBox[data-rac] > div[role="group"]:focus-within {{
+        border-color: var(--sh-accent) !important;
+        box-shadow: 0 0 0 1px var(--sh-accent) !important;
+      }}
+      [data-testid="stSelectbox"] div[role="group"] input,
+      [data-testid="stMultiSelect"] div[role="group"] input,
+      div.react-aria-ComboBox[data-rac] input {{
+        background-color: transparent !important;
+        color: var(--sh-input-text) !important;
+        -webkit-text-fill-color: var(--sh-input-text) !important;
+        caret-color: var(--sh-input-text) !important;
+      }}
+      [data-testid="stSelectbox"] div[role="group"] input::placeholder,
+      [data-testid="stMultiSelect"] div[role="group"] input::placeholder,
+      div.react-aria-ComboBox[data-rac] input::placeholder {{
+        color: var(--sh-placeholder) !important;
+        -webkit-text-fill-color: var(--sh-placeholder) !important;
+        opacity: 1 !important;
+      }}
+      [data-testid="stSelectbox"] div[role="group"] button,
+      [data-testid="stMultiSelect"] div[role="group"] button,
+      div.react-aria-ComboBox[data-rac] button {{
+        background-color: transparent !important;
+        border: none !important;
+        color: var(--sh-input-text) !important;
+        box-shadow: none !important;
+      }}
+      [data-testid="stSelectbox"] div[role="group"] svg,
+      [data-testid="stMultiSelect"] div[role="group"] svg,
+      div.react-aria-ComboBox[data-rac] svg {{
+        fill: var(--sh-input-text) !important;
+        color: var(--sh-input-text) !important;
+      }}
+      [data-testid="stMultiSelectTagsContainer"],
+      [data-testid="stMultiSelectTagsContainer"] > div {{
+        background-color: transparent !important;
+        color: var(--sh-input-text) !important;
+      }}
+      [data-testid="stMultiSelectTagsContainer"] [role="gridcell"],
+      [data-testid="stMultiSelect"] .react-aria-Tag,
+      [data-testid="stMultiSelect"] [data-testid="stMultiSelectTag"] {{
+        background-color: var(--sh-chip-bg) !important;
+        color: var(--sh-chip-text) !important;
+        border: 1px solid var(--sh-input-border) !important;
+        border-radius: 6px !important;
+      }}
+      [data-testid="stMultiSelect"] .react-aria-Tag *,
+      [data-testid="stMultiSelect"] [data-testid="stMultiSelectTag"] * {{
+        color: var(--sh-chip-text) !important;
+        fill: var(--sh-chip-text) !important;
+      }}
+
+      /* BaseWeb fallback selectors */
       [data-testid="stSelectbox"] div[data-baseweb="select"],
       [data-testid="stMultiSelect"] div[data-baseweb="select"],
       div[data-baseweb="select"] {{
@@ -584,7 +669,7 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         color: var(--sh-input-text) !important;
       }}
 
-      /* Multiselect selected chips */
+      /* Multiselect selected chips (BaseWeb) */
       span[data-baseweb="tag"] {{
         background-color: var(--sh-chip-bg) !important;
         color: var(--sh-chip-text) !important;
@@ -596,37 +681,50 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         fill: var(--sh-chip-text) !important;
       }}
 
-      /* Dropdown Menus & Popovers (Portal Overlay) */
+      /* Dropdown Menus & Popovers (React Aria + BaseWeb Portal Overlays) */
+      div.react-aria-Popover[data-rac],
+      div.react-aria-ListBox[data-rac],
       div[data-baseweb="popover"],
       div[data-baseweb="popover"] > div,
       [data-testid="stSelectboxVirtualDropdown"],
       ul[data-baseweb="menu"],
-      ul[role="listbox"] {{
+      ul[role="listbox"],
+      div[role="listbox"] {{
         background-color: var(--sh-input-bg) !important;
         color: var(--sh-input-text) !important;
         border: 1px solid var(--sh-input-border) !important;
         border-radius: 8px !important;
         box-shadow: var(--sh-shadow) !important;
       }}
+      div.react-aria-ListBoxItem[data-rac],
       [data-testid="stSelectboxVirtualDropdown"] li,
+      [role="option"],
       li[role="option"],
       ul[data-baseweb="menu"] li,
       div[data-baseweb="popover"] li {{
         background-color: var(--sh-input-bg) !important;
         color: var(--sh-input-text) !important;
       }}
+      div.react-aria-ListBoxItem[data-rac] *,
       [data-testid="stSelectboxVirtualDropdown"] li *,
+      [role="option"] *,
       li[role="option"] *,
       ul[data-baseweb="menu"] li * {{
         color: var(--sh-input-text) !important;
       }}
+      div.react-aria-ListBoxItem[data-rac][data-focused="true"],
+      div.react-aria-ListBoxItem[data-rac][data-hovered="true"],
+      div.react-aria-ListBoxItem[data-rac]:hover,
       [data-testid="stSelectboxVirtualDropdown"] li:hover,
+      [role="option"]:hover,
       li[role="option"]:hover,
       ul[data-baseweb="menu"] li:hover {{
         background-color: var(--sh-option-hover) !important;
         color: var(--sh-input-text) !important;
       }}
+      div.react-aria-ListBoxItem[data-rac][aria-selected="true"],
       [data-testid="stSelectboxVirtualDropdown"] li[aria-selected="true"],
+      [role="option"][aria-selected="true"],
       li[role="option"][aria-selected="true"] {{
         background-color: var(--sh-option-selected) !important;
         color: var(--sh-input-text) !important;
@@ -681,6 +779,14 @@ def apply_theme(theme_name: str) -> dict[str, str]:
       [data-testid="stRadio"] label,
       [data-testid="stCheckbox"] label {{
         color: var(--sh-text) !important;
+      }}
+      [data-testid="stRadio"] [role="radiogroup"] label > div:first-child {{
+        background-color: var(--sh-input-bg) !important;
+        border: 2px solid var(--sh-border-strong) !important;
+      }}
+      [data-testid="stRadio"] [role="radiogroup"] label:has(input:checked) > div:first-child {{
+        border-color: var(--sh-accent) !important;
+        background-color: var(--sh-accent) !important;
       }}
 
       /* Chat Messages & Chat Input */
