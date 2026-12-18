@@ -940,6 +940,26 @@ def apply_theme(theme_name: str) -> dict[str, str]:
       [data-testid="stFileUploaderDropzone"] * {{
         color: var(--sh-input-text) !important;
       }}
+      [data-testid="stSidebar"] [data-testid="stExpanderDetails"] {{
+        padding: 0.65rem 0.65rem !important;
+      }}
+      [data-testid="stSidebar"] [data-testid="stForm"] {{
+        padding: 0.55rem !important;
+        border: 1px solid var(--sh-border) !important;
+        border-radius: 8px !important;
+      }}
+      [data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] {{
+        gap: 0.65rem !important;
+        flex-wrap: nowrap !important;
+      }}
+      [data-testid="stSidebar"] [data-testid="stRadio"] label p {{
+        white-space: nowrap !important;
+        word-break: normal !important;
+      }}
+      [data-testid="stSidebar"] button p {{
+        white-space: nowrap !important;
+        word-break: normal !important;
+      }}
       [data-testid="stDataFrame"] {{
         width: 100% !important;
         max-width: 100% !important;

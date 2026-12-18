@@ -11,12 +11,56 @@ Core features:
 
 from __future__ import annotations
 
+import importlib
 import random
+import sys
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import streamlit as st
+
+_WATCHED_MODULES: tuple[str, ...] = (
+    "src.schemas",
+    "src.i18n",
+    "src.storage",
+    "src.supabase_sync",
+    "src.ai_assistant",
+    "src.ui.theme",
+    "src.ui.components",
+)
+def _reload_stale_submodules() -> None:
+    """Prevent stale `src.*` module caches when Streamlit Cloud hot-reloads only app.py."""
+    mtimes: dict[str, float] = getattr(sys, "_study_hub_mod_mtimes", {})
+    setattr(sys, "_study_hub_mod_mtimes", mtimes)
+    for mod_name in _WATCHED_MODULES:
+        mod = sys.modules.get(mod_name)
+        mod_file = getattr(mod, "__file__", None) if mod is not None else None
+        if not mod_file:
+            continue
+        try:
+            mtime = Path(mod_file).stat().st_mtime
+        except OSError:
+            continue
+        if mtimes.get(mod_name) != mtime:
+            importlib.reload(mod)
+            mtimes[mod_name] = mtime
+
+
+def _record_loaded_mtimes() -> None:
+    mtimes: dict[str, float] = getattr(sys, "_study_hub_mod_mtimes", {})
+    setattr(sys, "_study_hub_mod_mtimes", mtimes)
+    for mod_name in _WATCHED_MODULES:
+        mod = sys.modules.get(mod_name)
+        mod_file = getattr(mod, "__file__", None) if mod is not None else None
+        if mod_file and mod_name not in mtimes:
+            try:
+                mtimes[mod_name] = Path(mod_file).stat().st_mtime
+            except OSError:
+                pass
+
+
+_reload_stale_submodules()
 
 from src.ai_assistant import (
     AI_PROVIDERS,
@@ -63,6 +107,8 @@ from src.ui.components import (
     render_vocab_flashcard,
 )
 from src.ui.theme import apply_theme
+
+_record_loaded_mtimes()
 
 BASE_DIR = Path(__file__).resolve().parent
 NAV_PAGE_IDS: tuple[str, ...] = ("study", "library", "import_ai", "ai_chat", "courses")
@@ -483,31 +529,46 @@ def _render_sidebar(
                 sync_status = st.session_state.get("supabase_sync_status")
                 if sync_status:
                     st.caption(f"● {sync_status}")
-                sb_cols = st.columns(2)
-                with sb_cols[0]:
-                    if st.button(tr(ui_lang, "cloud_sync_now"), key="btn_sb_sync_now", width="stretch"):
-                        res = sb_client.save_user_progress(sb_session, state)
-                        if res.session:
-                            st.session_state["supabase_session"] = res.session
-                        st.session_state["supabase_sync_status"] = res.message
-                        if res.ok:
-                            st.success(res.message)
-                        else:
-                            st.warning(res.message)
-                with sb_cols[1]:
-                    if st.button(tr(ui_lang, "cloud_sign_out"), key="btn_sb_sign_out", width="stretch"):
-                        sb_client.sign_out(sb_session)
-                        st.session_state["supabase_session"] = None
-                        st.session_state["cloud_state"] = None
-                        st.session_state["supabase_sync_status"] = ""
-                        st.rerun()
+                if st.button(tr(ui_lang, "cloud_sync_now"), key="btn_sb_sync_now", width="stretch"):
+                    res = sb_client.save_user_progress(sb_session, state)
+                    if res.session:
+                        st.session_state["supabase_session"] = res.session
+                    st.session_state["supabase_sync_status"] = res.message
+                    if res.ok:
+                        st.success(res.message)
+                    else:
+                        st.warning(res.message)
+                if st.button(tr(ui_lang, "cloud_sign_out"), key="btn_sb_sign_out", width="stretch"):
+                    sb_client.sign_out(sb_session)
+                    st.session_state["supabase_session"] = None
+                    st.session_state["cloud_state"] = None
+                    st.session_state["supabase_sync_status"] = ""
+                    st.rerun()
             else:
                 st.caption(tr(ui_lang, "cloud_guest_hint"))
-                t_in, t_up = st.tabs([tr(ui_lang, "cloud_tab_login"), tr(ui_lang, "cloud_tab_signup")])
-                with t_in:
+                auth_mode = st.radio(
+                    "Auth Mode",
+                    options=["login", "signup"],
+                    horizontal=True,
+                    format_func=lambda m: (
+                        tr(ui_lang, "cloud_tab_login") if m == "login" else tr(ui_lang, "cloud_tab_signup")
+                    ),
+                    key="sb_auth_mode",
+                    label_visibility="collapsed",
+                )
+                if auth_mode == "login":
                     with st.form("sb_login_form"):
-                        in_email = st.text_input(tr(ui_lang, "cloud_email"), key="sb_in_email", placeholder="ornek@email.com")
-                        in_pass = st.text_input(tr(ui_lang, "cloud_password"), type="password", key="sb_in_pass")
+                        in_email = st.text_input(
+                            tr(ui_lang, "cloud_email"),
+                            key="sb_in_email",
+                            placeholder="ornek@email.com",
+                        )
+                        in_pass = st.text_input(
+                            tr(ui_lang, "cloud_password"),
+                            type="password",
+                            key="sb_in_pass",
+                            placeholder="••••••••",
+                        )
                         if st.form_submit_button(tr(ui_lang, "cloud_login_btn"), width="stretch"):
                             auth_res = sb_client.sign_in(in_email, in_pass)
                             if auth_res.ok and auth_res.session:
@@ -529,10 +590,19 @@ def _render_sidebar(
                                 st.rerun()
                             else:
                                 st.error(auth_res.message)
-                with t_up:
+                else:
                     with st.form("sb_signup_form"):
-                        up_email = st.text_input(tr(ui_lang, "cloud_email"), key="sb_up_email", placeholder="ornek@email.com")
-                        up_pass = st.text_input(tr(ui_lang, "cloud_password"), type="password", key="sb_up_pass")
+                        up_email = st.text_input(
+                            tr(ui_lang, "cloud_email"),
+                            key="sb_up_email",
+                            placeholder="ornek@email.com",
+                        )
+                        up_pass = st.text_input(
+                            tr(ui_lang, "cloud_password"),
+                            type="password",
+                            key="sb_up_pass",
+                            placeholder="••••••••",
+                        )
                         if st.form_submit_button(tr(ui_lang, "cloud_signup_btn"), width="stretch"):
                             reg_res = sb_client.sign_up(up_email, up_pass)
                             if reg_res.ok and reg_res.session:
