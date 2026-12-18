@@ -1,0 +1,669 @@
+"""Babader-inspired dark/light theme tokens and comprehensive high-contrast Streamlit CSS."""
+
+from __future__ import annotations
+
+import streamlit as st
+
+PALETTES: dict[str, dict[str, str]] = {
+    "dark": {
+        "bg": "#0D1117",
+        "sidebar_bg": "#111827",
+        "surface": "#161E2E",
+        "surface_alt": "#1E293B",
+        "input_bg": "#1E293B",
+        "input_bg_alt": "#273449",
+        "input_text": "#F8FAFC",
+        "placeholder": "#94A3B8",
+        "input_border": "#334155",
+        "border": "#293548",
+        "border_strong": "#475569",
+        "option_hover": "#273449",
+        "option_selected": "#334155",
+        "text": "#F8FAFC",
+        "text_muted": "#94A3B8",
+        "accent": "#E6A844",
+        "accent_soft": "rgba(230, 168, 68, 0.16)",
+        "accent_text": "#F7C97B",
+        "again": "#EF5350",
+        "again_soft": "rgba(239, 83, 80, 0.16)",
+        "hard": "#F59E0B",
+        "hard_soft": "rgba(245, 158, 11, 0.16)",
+        "good": "#22C55E",
+        "good_soft": "rgba(34, 197, 94, 0.16)",
+        "pill_bg": "#1E293B",
+        "shadow": "0 10px 30px rgba(0, 0, 0, 0.35)",
+    },
+    "light": {
+        "bg": "#F6F5F0",
+        "sidebar_bg": "#EFECE5",
+        "surface": "#FFFFFF",
+        "surface_alt": "#F8FAFC",
+        "input_bg": "#FFFFFF",
+        "input_bg_alt": "#F8FAFC",
+        "input_text": "#111827",
+        "placeholder": "#6B7280",
+        "input_border": "#CBD5E1",
+        "border": "#DCE0E6",
+        "border_strong": "#94A3B8",
+        "option_hover": "#F1F5F9",
+        "option_selected": "#E2E8F0",
+        "text": "#111827",
+        "text_muted": "#4B5563",
+        "accent": "#B7791F",
+        "accent_soft": "rgba(183, 121, 31, 0.12)",
+        "accent_text": "#8C5A12",
+        "again": "#DC2626",
+        "again_soft": "rgba(220, 38, 38, 0.10)",
+        "hard": "#D97706",
+        "hard_soft": "rgba(217, 119, 6, 0.12)",
+        "good": "#16A34A",
+        "good_soft": "rgba(22, 163, 74, 0.12)",
+        "pill_bg": "#F1F5F9",
+        "shadow": "0 8px 24px rgba(17, 24, 39, 0.07)",
+    },
+}
+
+
+def get_palette(theme_name: str) -> dict[str, str]:
+    """Return palette tokens for 'dark' or 'light' theme."""
+    return PALETTES["light"] if theme_name == "light" else PALETTES["dark"]
+
+
+def apply_theme(theme_name: str) -> dict[str, str]:
+    """Inject babader-inspired dark/light CSS with full widget & popover contrast."""
+    p = get_palette(theme_name)
+    color_scheme = "light" if theme_name == "light" else "dark"
+    css = f"""
+    <style>
+      @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+      :root {{
+        color-scheme: {color_scheme};
+        --sh-bg: {p['bg']};
+        --sh-sidebar: {p['sidebar_bg']};
+        --sh-surface: {p['surface']};
+        --sh-surface-alt: {p['surface_alt']};
+        --sh-input-bg: {p['input_bg']};
+        --sh-input-bg-alt: {p['input_bg_alt']};
+        --sh-input-text: {p['input_text']};
+        --sh-placeholder: {p['placeholder']};
+        --sh-input-border: {p['input_border']};
+        --sh-border: {p['border']};
+        --sh-border-strong: {p['border_strong']};
+        --sh-option-hover: {p['option_hover']};
+        --sh-option-selected: {p['option_selected']};
+        --sh-text: {p['text']};
+        --sh-muted: {p['text_muted']};
+        --sh-accent: {p['accent']};
+        --sh-accent-soft: {p['accent_soft']};
+        --sh-accent-text: {p['accent_text']};
+        --sh-again: {p['again']};
+        --sh-again-soft: {p['again_soft']};
+        --sh-hard: {p['hard']};
+        --sh-hard-soft: {p['hard_soft']};
+        --sh-good: {p['good']};
+        --sh-good-soft: {p['good_soft']};
+        --sh-pill-bg: {p['pill_bg']};
+        --sh-shadow: {p['shadow']};
+      }}
+
+      html, body, [data-testid="stAppViewContainer"], .stApp, [data-testid="stMain"] {{
+        background-color: var(--sh-bg) !important;
+        color: var(--sh-text) !important;
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
+      }}
+
+      [data-testid="stHeader"], [data-testid="stToolbar"] {{
+        background-color: transparent !important;
+        color: var(--sh-text) !important;
+      }}
+
+      [data-testid="stBottom"], [data-testid="stBottomBlockContainer"] {{
+        background-color: var(--sh-bg) !important;
+        color: var(--sh-text) !important;
+      }}
+
+      [data-testid="stSidebar"] {{
+        background-color: var(--sh-sidebar) !important;
+        border-right: 1px solid var(--sh-border) !important;
+      }}
+
+      [data-testid="stSidebar"], [data-testid="stSidebar"] p, [data-testid="stSidebar"] span,
+      [data-testid="stSidebar"] label, [data-testid="stSidebar"] div {{
+        color: var(--sh-text);
+      }}
+
+      .block-container {{
+        padding-top: 1.5rem !important;
+        padding-bottom: 2.5rem !important;
+        max-width: 1120px !important;
+      }}
+
+      h1, h2, h3, h4, h5, h6 {{
+        color: var(--sh-text) !important;
+        letter-spacing: -0.02em;
+      }}
+
+      p, li, label, .stMarkdown, [data-testid="stWidgetLabel"] p, [data-testid="stWidgetLabel"] label {{
+        color: var(--sh-text) !important;
+      }}
+
+      [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p, small {{
+        color: var(--sh-muted) !important;
+      }}
+
+      /* Compact brand header in sidebar */
+      .sh-brand {{
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0.35rem 0 0.85rem 0;
+        border-bottom: 1px solid var(--sh-border);
+        margin-bottom: 0.85rem;
+      }}
+      .sh-brand-title {{
+        font-size: 1.08rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        color: var(--sh-text);
+      }}
+      .sh-brand-sub {{
+        font-size: 0.72rem;
+        color: var(--sh-muted);
+        font-family: 'JetBrains Mono', monospace;
+        margin-top: 2px;
+      }}
+
+      /* Page header */
+      .sh-page-header {{
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 1rem;
+        margin-bottom: 1.1rem;
+        padding-bottom: 0.75rem;
+        border-bottom: 1px solid var(--sh-border);
+      }}
+      .sh-page-title {{
+        font-size: 1.45rem;
+        font-weight: 700;
+        margin: 0;
+        line-height: 1.2;
+        color: var(--sh-text);
+      }}
+      .sh-page-sub {{
+        font-size: 0.86rem;
+        color: var(--sh-muted);
+        margin: 0.25rem 0 0 0;
+      }}
+
+      /* Compact KPI Metric Strip */
+      .sh-kpi-grid {{
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 0.7rem;
+        margin-bottom: 1.15rem;
+      }}
+      @media (max-width: 768px) {{
+        .sh-kpi-grid {{
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }}
+      }}
+      .sh-kpi-card {{
+        background: var(--sh-surface);
+        border: 1px solid var(--sh-border);
+        border-radius: 10px;
+        padding: 0.72rem 0.9rem;
+      }}
+      .sh-kpi-label {{
+        font-size: 0.71rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--sh-muted);
+      }}
+      .sh-kpi-value {{
+        font-size: 1.38rem;
+        font-weight: 700;
+        color: var(--sh-text);
+        margin-top: 0.18rem;
+        font-variant-numeric: tabular-nums;
+      }}
+      .sh-kpi-sub {{
+        font-size: 0.74rem;
+        color: var(--sh-muted);
+        margin-top: 0.1rem;
+      }}
+
+      /* High-contrast Flashcard Stage */
+      .sh-flashcard {{
+        background: var(--sh-surface);
+        border: 1px solid var(--sh-border-strong);
+        border-radius: 14px;
+        padding: 1.5rem 1.75rem;
+        min-height: 290px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        box-shadow: var(--sh-shadow);
+        cursor: pointer;
+        transition: border-color 140ms ease, transform 140ms ease;
+        user-select: text;
+        margin-bottom: 0.8rem;
+      }}
+      .sh-flashcard:hover {{
+        border-color: var(--sh-accent);
+      }}
+      .sh-card-top {{
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+        margin-bottom: 1.1rem;
+      }}
+      .sh-pill-row {{
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.38rem;
+      }}
+      .sh-pill {{
+        display: inline-flex;
+        align-items: center;
+        padding: 0.18rem 0.56rem;
+        border-radius: 999px;
+        font-size: 0.73rem;
+        font-weight: 600;
+        font-family: 'JetBrains Mono', monospace;
+        background: var(--sh-pill-bg);
+        color: var(--sh-text);
+        border: 1px solid var(--sh-border);
+      }}
+      .sh-pill-accent {{
+        background: var(--sh-accent-soft);
+        color: var(--sh-accent-text);
+        border-color: transparent;
+      }}
+      .sh-pill-again {{
+        background: var(--sh-again-soft);
+        color: var(--sh-again);
+        border-color: transparent;
+      }}
+      .sh-pill-hard {{
+        background: var(--sh-hard-soft);
+        color: var(--sh-hard);
+        border-color: transparent;
+      }}
+      .sh-pill-good {{
+        background: var(--sh-good-soft);
+        color: var(--sh-good);
+        border-color: transparent;
+      }}
+      .sh-counter {{
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.76rem;
+        color: var(--sh-muted);
+      }}
+
+      .sh-card-center {{
+        text-align: center;
+        padding: 1.5rem 0.5rem;
+      }}
+      .sh-term {{
+        font-size: 2.25rem;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        color: var(--sh-text);
+        line-height: 1.2;
+        margin-bottom: 0.75rem;
+      }}
+      .sh-front-meaning {{
+        font-size: 1.05rem;
+        color: var(--sh-muted);
+        max-width: 660px;
+        margin: 0 auto 1.25rem auto;
+        line-height: 1.55;
+      }}
+      .sh-tr-meaning {{
+        font-size: 1.32rem;
+        font-weight: 700;
+        color: var(--sh-accent-text);
+        margin-bottom: 0.85rem;
+        line-height: 1.35;
+      }}
+      .sh-term-course {{
+        font-size: 1.38rem;
+        font-weight: 600;
+        color: var(--sh-text);
+        line-height: 1.42;
+      }}
+      .sh-flip-hint {{
+        margin-top: 1rem;
+        font-size: 0.82rem;
+        color: var(--sh-muted);
+      }}
+
+      .sh-back-body {{
+        padding: 0.3rem 0 0.6rem 0;
+      }}
+      .sh-back-term {{
+        font-size: 1.35rem;
+        font-weight: 700;
+        color: var(--sh-text);
+        margin-bottom: 0.55rem;
+      }}
+      .sh-section-label {{
+        font-size: 0.7rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--sh-muted);
+        margin-top: 0.75rem;
+        margin-bottom: 0.25rem;
+      }}
+      .sh-meaning {{
+        font-size: 1.08rem;
+        line-height: 1.5;
+        color: var(--sh-text);
+        font-weight: 500;
+      }}
+      .sh-example-box {{
+        margin-top: 0.4rem;
+        padding: 0.68rem 0.9rem;
+        border-left: 3px solid var(--sh-accent);
+        background: var(--sh-surface-alt);
+        border-radius: 0 8px 8px 0;
+        font-size: 0.95rem;
+        line-height: 1.5;
+        color: var(--sh-text);
+      }}
+      .sh-notes-text {{
+        font-size: 0.88rem;
+        color: var(--sh-muted);
+        line-height: 1.48;
+      }}
+
+      .sh-card-footer {{
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        padding-top: 0.85rem;
+        border-top: 1px solid var(--sh-border);
+        margin-top: 0.85rem;
+        font-size: 0.75rem;
+        color: var(--sh-muted);
+      }}
+      .sh-kbd {{
+        display: inline-block;
+        padding: 0.08rem 0.36rem;
+        border: 1px solid var(--sh-border-strong);
+        border-radius: 4px;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.7rem;
+        color: var(--sh-text);
+        background: var(--sh-surface-alt);
+      }}
+
+      .sh-panel {{
+        background: var(--sh-surface);
+        border: 1px solid var(--sh-border);
+        border-radius: 10px;
+        padding: 1rem 1.15rem;
+        margin-bottom: 0.85rem;
+      }}
+
+      /* Buttons */
+      .stButton > button, .stFormSubmitButton > button {{
+        background-color: var(--sh-input-bg) !important;
+        color: var(--sh-input-text) !important;
+        border: 1px solid var(--sh-border-strong) !important;
+        border-radius: 8px !important;
+        font-weight: 600 !important;
+        font-size: 0.86rem !important;
+        padding: 0.45rem 0.85rem !important;
+        transition: border-color 120ms ease, background-color 120ms ease !important;
+      }}
+      .stButton > button:hover, .stFormSubmitButton > button:hover {{
+        border-color: var(--sh-accent) !important;
+        background-color: var(--sh-input-bg-alt) !important;
+        color: var(--sh-input-text) !important;
+      }}
+      .stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"] {{
+        background-color: var(--sh-accent) !important;
+        color: #111827 !important;
+        border-color: var(--sh-accent) !important;
+      }}
+      .stButton > button[kind="primary"] p, .stFormSubmitButton > button[kind="primary"] p {{
+        color: #111827 !important;
+      }}
+      .stDownloadButton > button {{
+        background-color: var(--sh-input-bg) !important;
+        color: var(--sh-input-text) !important;
+        border: 1px solid var(--sh-border-strong) !important;
+        border-radius: 8px !important;
+        font-weight: 600 !important;
+        font-size: 0.85rem !important;
+      }}
+      .stDownloadButton > button:hover {{
+        border-color: var(--sh-accent) !important;
+        background-color: var(--sh-input-bg-alt) !important;
+      }}
+
+      /* Text Input, Number Input, Text Area (Main + Sidebar) */
+      div[data-baseweb="input"],
+      div[data-baseweb="input"] > div,
+      div[data-baseweb="base-input"],
+      div[data-baseweb="textarea"],
+      div[data-baseweb="textarea"] > div {{
+        background-color: var(--sh-input-bg) !important;
+        border-color: var(--sh-input-border) !important;
+        color: var(--sh-input-text) !important;
+        border-radius: 8px !important;
+      }}
+
+      div[data-baseweb="input"] input,
+      div[data-baseweb="base-input"] input,
+      div[data-baseweb="textarea"] textarea,
+      [data-testid="stTextInput"] input,
+      [data-testid="stTextArea"] textarea,
+      [data-testid="stNumberInput"] input {{
+        background-color: var(--sh-input-bg) !important;
+        color: var(--sh-input-text) !important;
+        -webkit-text-fill-color: var(--sh-input-text) !important;
+        caret-color: var(--sh-input-text) !important;
+      }}
+
+      input::placeholder,
+      textarea::placeholder,
+      [data-testid="stTextInput"] input::placeholder,
+      [data-testid="stTextArea"] textarea::placeholder {{
+        color: var(--sh-placeholder) !important;
+        -webkit-text-fill-color: var(--sh-placeholder) !important;
+        opacity: 1 !important;
+      }}
+
+      [data-testid="stTextInput"] button,
+      [data-testid="stNumberInput"] button {{
+        background-color: var(--sh-input-bg-alt) !important;
+        color: var(--sh-input-text) !important;
+        border-color: var(--sh-input-border) !important;
+      }}
+      [data-testid="stTextInput"] button svg,
+      [data-testid="stNumberInput"] button svg {{
+        fill: var(--sh-input-text) !important;
+        color: var(--sh-input-text) !important;
+      }}
+
+      /* Selectbox & Multiselect Controls (Main + Sidebar) */
+      div[data-baseweb="select"] > div {{
+        background-color: var(--sh-input-bg) !important;
+        border: 1px solid var(--sh-input-border) !important;
+        color: var(--sh-input-text) !important;
+        border-radius: 8px !important;
+      }}
+      div[data-baseweb="select"] > div:focus-within {{
+        border-color: var(--sh-accent) !important;
+      }}
+      div[data-baseweb="select"] span,
+      div[data-baseweb="select"] div,
+      div[data-baseweb="select"] input {{
+        color: var(--sh-input-text) !important;
+        -webkit-text-fill-color: var(--sh-input-text) !important;
+      }}
+      div[data-baseweb="select"] input::placeholder {{
+        color: var(--sh-placeholder) !important;
+        -webkit-text-fill-color: var(--sh-placeholder) !important;
+      }}
+      div[data-baseweb="select"] svg {{
+        fill: var(--sh-input-text) !important;
+        color: var(--sh-input-text) !important;
+      }}
+
+      /* Multiselect selected chips */
+      span[data-baseweb="tag"] {{
+        background-color: var(--sh-option-selected) !important;
+        color: var(--sh-input-text) !important;
+        border: 1px solid var(--sh-input-border) !important;
+      }}
+      span[data-baseweb="tag"] span,
+      span[data-baseweb="tag"] svg {{
+        color: var(--sh-input-text) !important;
+        fill: var(--sh-input-text) !important;
+      }}
+
+      /* Dropdown Menus & Popovers (Portal Overlay) */
+      div[data-baseweb="popover"],
+      div[data-baseweb="popover"] > div,
+      ul[data-baseweb="menu"],
+      ul[role="listbox"] {{
+        background-color: var(--sh-input-bg) !important;
+        color: var(--sh-input-text) !important;
+        border: 1px solid var(--sh-input-border) !important;
+        border-radius: 8px !important;
+        box-shadow: var(--sh-shadow) !important;
+      }}
+      li[role="option"],
+      ul[data-baseweb="menu"] li,
+      div[data-baseweb="popover"] li {{
+        background-color: var(--sh-input-bg) !important;
+        color: var(--sh-input-text) !important;
+      }}
+      li[role="option"] *,
+      ul[data-baseweb="menu"] li * {{
+        color: var(--sh-input-text) !important;
+      }}
+      li[role="option"]:hover,
+      ul[data-baseweb="menu"] li:hover {{
+        background-color: var(--sh-option-hover) !important;
+        color: var(--sh-input-text) !important;
+      }}
+      li[role="option"][aria-selected="true"] {{
+        background-color: var(--sh-option-selected) !important;
+        color: var(--sh-input-text) !important;
+        font-weight: 600 !important;
+      }}
+
+      /* Expander Headers & Content (Main + Sidebar) */
+      [data-testid="stExpander"] {{
+        background-color: var(--sh-input-bg) !important;
+        border: 1px solid var(--sh-input-border) !important;
+        border-radius: 10px !important;
+        overflow: hidden;
+      }}
+      [data-testid="stExpander"] details {{
+        background-color: var(--sh-input-bg) !important;
+        border-color: var(--sh-input-border) !important;
+      }}
+      [data-testid="stExpander"] summary,
+      [data-testid="stExpander"] details > summary {{
+        background-color: var(--sh-input-bg-alt) !important;
+        color: var(--sh-input-text) !important;
+        padding: 0.65rem 0.9rem !important;
+      }}
+      [data-testid="stExpander"] summary:hover {{
+        background-color: var(--sh-option-hover) !important;
+      }}
+      [data-testid="stExpander"] summary p,
+      [data-testid="stExpander"] summary span,
+      [data-testid="stExpander"] summary div {{
+        color: var(--sh-input-text) !important;
+        font-weight: 600 !important;
+      }}
+      [data-testid="stExpander"] summary svg {{
+        fill: var(--sh-input-text) !important;
+        color: var(--sh-input-text) !important;
+      }}
+      [data-testid="stExpanderDetails"] {{
+        background-color: var(--sh-input-bg) !important;
+        color: var(--sh-input-text) !important;
+        border-top: 1px solid var(--sh-border) !important;
+      }}
+
+      /* Tabs, Radio, Checkbox, Toggle */
+      button[role="tab"] {{
+        color: var(--sh-muted) !important;
+        background-color: transparent !important;
+      }}
+      button[role="tab"][aria-selected="true"] {{
+        color: var(--sh-text) !important;
+        font-weight: 700 !important;
+      }}
+      [data-testid="stRadio"] label,
+      [data-testid="stCheckbox"] label {{
+        color: var(--sh-text) !important;
+      }}
+
+      /* Chat Messages & Chat Input */
+      [data-testid="stChatMessage"] {{
+        background-color: var(--sh-surface) !important;
+        border: 1px solid var(--sh-border) !important;
+        border-radius: 12px !important;
+        padding: 0.85rem 1rem !important;
+        color: var(--sh-text) !important;
+      }}
+      [data-testid="stChatInput"] {{
+        background-color: var(--sh-input-bg) !important;
+        border: 1px solid var(--sh-border-strong) !important;
+        border-radius: 12px !important;
+      }}
+      [data-testid="stChatInput"] > div,
+      [data-testid="stChatInput"] textarea,
+      [data-testid="stChatInputTextArea"] {{
+        background-color: var(--sh-input-bg) !important;
+        color: var(--sh-input-text) !important;
+        -webkit-text-fill-color: var(--sh-input-text) !important;
+        caret-color: var(--sh-input-text) !important;
+      }}
+      [data-testid="stChatInput"] textarea::placeholder {{
+        color: var(--sh-placeholder) !important;
+        -webkit-text-fill-color: var(--sh-placeholder) !important;
+      }}
+      [data-testid="stChatInputSubmitButton"] {{
+        color: var(--sh-input-text) !important;
+      }}
+      [data-testid="stChatInputSubmitButton"] svg {{
+        fill: var(--sh-input-text) !important;
+      }}
+
+      /* File Uploader & No-Horizontal-Scroll DataFrame Guard */
+      [data-testid="stFileUploaderDropzone"] {{
+        background-color: var(--sh-input-bg) !important;
+        border: 1px dashed var(--sh-border-strong) !important;
+        color: var(--sh-input-text) !important;
+      }}
+      [data-testid="stFileUploaderDropzone"] * {{
+        color: var(--sh-input-text) !important;
+      }}
+      [data-testid="stDataFrame"] {{
+        width: 100% !important;
+        max-width: 100% !important;
+        overflow-x: hidden !important;
+      }}
+    </style>
+    """
+    clean_css = "\n".join(line.strip() for line in css.splitlines() if line.strip())
+    st.html(clean_css)
+    return p

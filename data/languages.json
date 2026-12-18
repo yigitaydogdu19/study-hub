@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "default_language": "en",
+  "languages": {
+    "en": {
+      "code": "en",
+      "name": "English",
+      "native_name": "English",
+      "speech_locale": "en-US",
+      "seed_files": [
+        "en_oxford_seed.json"
+      ],
+      "levels": [
+        "A1",
+        "A2",
+        "B1",
+        "B2",
+        "C1"
+      ],
+      "groups": [
+        "daily_spoken",
+        "formal_written",
+        "business_economics",
+        "phrasal_verbs"
+      ],
+      "status": "active",
+      "notes": "Oxford 5000 core (A1-C1) plus a separate phrasal_verbs category for multi-word verbs."
+    },
+    "de": {
+      "code": "de",
+      "name": "German",
+      "native_name": "Deutsch",
+      "speech_locale": "de-DE",
+      "seed_files": [
+        "de_seed.json"
+      ],
+      "levels": [
+        "A1",
+        "A2",
+        "B1",
+        "B2",
+        "C1"
+      ],
+      "groups": [
+        "daily_spoken",
+        "formal_written",
+        "business_economics",
+        "phrasal_verbs"
+      ],
+      "status": "reserved",
+      "notes": "Reserved for September German expansion. Add data/vocab/de_seed.json or run python -m src.scaffold language de."
+    }
+  }
+}

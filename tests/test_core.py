@@ -1,0 +1,238 @@
+"""Unit tests covering schema migration, namespace isolation, safe merges, import/export, and offline AI fallback."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from src.ai_assistant import (
+    AIConfig,
+    draft_vocab_candidates,
+    explain_vocab_card,
+    generate_vocab_practice,
+    probe_ollama,
+    send_chat_message,
+)
+from src.importer import (
+    export_vocab_to_quizlet_tsv,
+    parse_vocab_csv,
+    parse_vocab_json,
+    parse_vocab_lines,
+)
+from src.scaffold import scaffold_course, scaffold_language
+from src.storage import StudyHubStorage
+
+
+class TestStudyHubCore(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        (self.root / "data" / "vocab").mkdir(parents=True)
+        (self.root / "data" / "progress").mkdir(parents=True)
+        (self.root / "data" / "courses").mkdir(parents=True)
+
+        seed_payload = {
+            "schema_version": 1,
+            "language": "en",
+            "source": "Oxford 5000 Test Seed",
+            "entries": [
+                {
+                    "id": "en:allocate:verb",
+                    "term": "allocate",
+                    "language": "en",
+                    "level": "B2",
+                    "group": "business_economics",
+                    "pos": "verb",
+                    "meaning": "to distribute resources for a specific purpose",
+                    "example": "Teams allocate budget quarterly.",
+                    "notes": "Noun: allocation",
+                    "source_list": "oxford_5000",
+                    "tags": ["finance"],
+                },
+                {
+                    "id": "en:figure-out:phrasal-verb",
+                    "term": "figure out",
+                    "language": "en",
+                    "level": "B1",
+                    "group": "phrasal_verbs",
+                    "pos": "phrasal verb",
+                    "meaning": "to understand or solve something",
+                    "example": "We figured out the bottleneck.",
+                    "notes": "Separable phrasal verb",
+                    "source_list": "phrasal_verbs_supplement",
+                    "tags": ["problem-solving"],
+                },
+            ],
+        }
+        (self.root / "data" / "vocab" / "en_oxford_seed.json").write_text(
+            json.dumps(seed_payload, indent=2), encoding="utf-8"
+        )
+        self.storage = StudyHubStorage(self.root)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_state_migration_preserves_legacy_progress_and_strips_api_key(self) -> None:
+        legacy_state = {
+            "schema_version": 0,
+            "preferences": {
+                "theme": "light",
+                "ai": {"enabled": True, "external_api_key": "sk-should-be-stripped"},
+            },
+            "progress": {
+                "en:allocate:verb": {"rating": "again", "again_count": 2, "streak": 0}
+            },
+            "decks": {
+                "my-deck": {
+                    "id": "my-deck",
+                    "name": "My Legacy Deck",
+                    "card_ids": ["en:allocate:verb"],
+                }
+            },
+            "review_queue": ["en:allocate:verb"],
+        }
+        (self.root / "data" / "progress" / "state.json").write_text(
+            json.dumps(legacy_state), encoding="utf-8"
+        )
+
+        migrated = self.storage.load_state("en")
+        self.assertEqual(migrated["schema_version"], 1)
+        self.assertNotIn("external_api_key", migrated["preferences"]["ai"])
+        en_bucket = migrated["namespaces"]["vocab"]["en"]
+        self.assertIn("en:allocate:verb", en_bucket["progress"])
+        self.assertIn("my-deck", en_bucket["decks"])
+        self.assertIn("en:allocate:verb", en_bucket["review_queue"])
+        backups = list((self.root / "data" / "progress").glob("state.backup.*.json"))
+        self.assertEqual(len(backups), 1)
+
+    def test_bulk_merge_never_wipes_progress_and_skips_duplicates(self) -> None:
+        state = self.storage.load_state("en")
+        self.storage.record_rating(state, "vocab", "en", "en:allocate:verb", "hard")
+
+        csv_text = (
+            "term,level,group,pos,meaning,example\n"
+            "allocate,B2,business_economics,verb,duplicate meaning,duplicate example\n"
+            "mitigate,C1,formal_written,verb,to make less severe,Diversification helps mitigate risk.\n"
+        )
+        parsed = parse_vocab_csv(csv_text, default_language="en")
+        self.assertEqual(len(parsed.rows), 2)
+        report = self.storage.merge_vocab_entries("en", parsed.rows, state=state)
+        self.assertEqual(report.added, 1)
+        self.assertEqual(report.skipped_duplicates, 1)
+        self.assertEqual(report.total_after, 3)
+
+        reloaded_state = self.storage.load_state("en")
+        self.assertEqual(
+            reloaded_state["namespaces"]["vocab"]["en"]["progress"]["en:allocate:verb"]["rating"],
+            "hard",
+        )
+        self.assertIn("en:allocate:verb", reloaded_state["namespaces"]["vocab"]["en"]["review_queue"])
+
+    def test_multi_deck_pos_independent_membership_and_review_queue(self) -> None:
+        state = self.storage.load_state("en")
+        deck_a = self.storage.create_deck(state, "vocab", "en", "Exam Core")
+        deck_b = self.storage.create_deck(state, "vocab", "en", "Speaking Drill")
+
+        # Same card belongs to multiple decks regardless of POS/level/group
+        self.storage.set_card_decks(
+            state, "vocab", "en", "en:figure-out:phrasal-verb", [deck_a["id"], deck_b["id"]]
+        )
+        decks_for_card = self.storage.get_card_decks(state, "vocab", "en", "en:figure-out:phrasal-verb")
+        self.assertEqual({d["id"] for d in decks_for_card}, {deck_a["id"], deck_b["id"]})
+
+        # Again & Hard enter queue; Good removes from queue
+        self.storage.record_rating(state, "vocab", "en", "en:allocate:verb", "again")
+        self.storage.record_rating(state, "vocab", "en", "en:figure-out:phrasal-verb", "hard")
+        queue = self.storage.get_review_queue_ids(state, "vocab", "en")
+        self.assertEqual(set(queue), {"en:allocate:verb", "en:figure-out:phrasal-verb"})
+
+        self.storage.record_rating(state, "vocab", "en", "en:allocate:verb", "good")
+        queue_after = self.storage.get_review_queue_ids(state, "vocab", "en")
+        self.assertEqual(queue_after, ["en:figure-out:phrasal-verb"])
+
+    def test_strict_namespace_isolation_between_vocab_languages_and_courses(self) -> None:
+        scaffold_language(self.root, "de", name="German", native_name="Deutsch", speech_locale="de-DE")
+        scaffold_course(self.root, "genel_isletme", title="Genel İşletme", language="tr", term="2026-Fall")
+
+        self.storage.merge_course_cards(
+            "genel_isletme",
+            [{"topic": "Unit 1", "prompt": "İşletme nedir?", "answer": "İhtiyaçları karşılayan ekonomik birim."}],
+        )
+        course = self.storage.load_course("genel_isletme")
+        self.assertIsNotNone(course)
+        assert course is not None
+        course_card_id = course["cards"][0]["id"]
+
+        state = self.storage.load_state("en")
+        self.storage.record_rating(state, "courses", "genel_isletme", course_card_id, "again")
+
+        en_queue = self.storage.get_review_queue_ids(state, "vocab", "en")
+        de_queue = self.storage.get_review_queue_ids(state, "vocab", "de")
+        course_queue = self.storage.get_review_queue_ids(state, "courses", "genel_isletme")
+
+        self.assertEqual(en_queue, [])
+        self.assertEqual(de_queue, [])
+        self.assertEqual(course_queue, [course_card_id])
+        self.assertEqual(len(self.storage.load_vocab_entries("en")), 2)
+        self.assertEqual(len(self.storage.load_vocab_entries("de")), 0)
+
+    def test_importers_and_quizlet_tsv_export(self) -> None:
+        line_res = parse_vocab_lines(
+            "cut back on | to reduce spending | Cut back on fees. | B2 | phrasal_verbs | phrasal verb\n"
+            "resilient - able to recover quickly"
+        )
+        self.assertEqual(len(line_res.rows), 2)
+        self.assertEqual(line_res.errors, [])
+
+        json_res = parse_vocab_json('[{"term": "coherent", "meaning": "logical and clear", "level": "C1"}]')
+        self.assertEqual(len(json_res.rows), 1)
+
+        tsv = export_vocab_to_quizlet_tsv(line_res.rows, include_example=True)
+        tsv_lines = tsv.splitlines()
+        self.assertEqual(len(tsv_lines), 2)
+        self.assertIn("\t", tsv_lines[0])
+        self.assertTrue(tsv_lines[0].startswith("cut back on\t"))
+
+    def test_ai_silent_offline_fallback_never_crashes(self) -> None:
+        offline_cfg = AIConfig(enabled=False)
+        sample_card = self.storage.load_vocab_entries("en")[0]
+
+        exp = explain_vocab_card(offline_cfg, sample_card)
+        self.assertTrue(exp.offline_fallback)
+        self.assertEqual(exp.mode, "offline")
+        self.assertIn("allocate", exp.content)
+
+        prac = generate_vocab_practice(offline_cfg, [sample_card])
+        self.assertTrue(prac.offline_fallback)
+        self.assertIn("________", prac.content)
+
+        # Unreachable local Ollama port must also fall back silently
+        unreachable_cfg = AIConfig(enabled=True, ollama_base_url="http://127.0.0.1:19999", timeout_seconds=2)
+        health = probe_ollama(unreachable_cfg.ollama_base_url, timeout_seconds=1)
+        self.assertFalse(health.reachable)
+
+        draft = draft_vocab_candidates(unreachable_cfg, topic_prompt="inflation terms", language="en")
+        self.assertTrue(draft.offline_fallback)
+        self.assertEqual(draft.staged_rows, [])
+
+    def test_chat_missing_api_keys_are_polite_and_non_crashing(self) -> None:
+        gemini_cfg = AIConfig(provider="gemini", gemini_model="gemini-2.5-flash", gemini_api_key="")
+        res_gem = send_chat_message(gemini_cfg, history=[], user_message="Explain 'mitigate'")
+        self.assertFalse(res_gem.ok)
+        self.assertIn("Gemini", res_gem.content)
+
+        gpt_cfg = AIConfig(provider="chatgpt", openai_model="gpt-4o-mini", openai_api_key="")
+        res_gpt = send_chat_message(gpt_cfg, history=[], user_message="Explain 'mitigate'")
+        self.assertFalse(res_gpt.ok)
+        self.assertIn("ChatGPT", res_gpt.content)
+
+        ollama_cfg = AIConfig(provider="ollama", ollama_base_url="http://127.0.0.1:19999", timeout_seconds=2)
+        res_ol = send_chat_message(ollama_cfg, history=[], user_message="Hello")
+        self.assertFalse(res_ol.ok)
+        self.assertIn("Ollama", res_ol.content)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-18T16:03:32Z",
+  "preferences": {
+    "theme": "light",
+    "active_language": "en",
+    "speech_rate": 1.0,
+    "ai": {
+      "enabled": false,
+      "provider": "ollama",
+      "ollama_base_url": "http://localhost:11434",
+      "ollama_model": "llama3.1:8b",
+      "timeout_seconds": 15,
+      "openai_base_url": "https://api.openai.com/v1",
+      "openai_model": "gpt-4o-mini",
+      "gemini_model": "gemini-2.5-flash"
+    },
+    "ui_language": "tr"
+  },
+  "namespaces": {
+    "vocab": {
+      "en": {
+        "progress": {},
+        "decks": {
+          "starter-mixed-core": {
+            "id": "starter-mixed-core",
+            "name": "Starter Mixed Core",
+            "description": "POS-independent starter deck mixing daily spoken, formal written, business economics, and phrasal verbs across CEFR levels.",
+            "card_ids": [
+              "en:commute:verb",
+              "en:figure-out:phrasal-verb",
+              "en:allocate:verb",
+              "en:subsequently:adverb",
+              "en:leverage:verb",
+              "en:bring-up:phrasal-verb",
+              "en:routine:noun",
+              "en:convenient:adjective",
+              "en:overwhelmed:adjective",
+              "en:spontaneous:adjective",
+              "en:eventually:adverb",
+              "en:reliable:adjective",
+              "en:request:noun",
+              "en:evidence:noun",
+              "en:furthermore:adverb",
+              "en:coherent:adjective",
+              "en:ambiguous:adjective",
+              "en:demonstrate:verb",
+              "en:budget:noun",
+              "en:supply:noun",
+              "en:incentive:noun",
+              "en:revenue:noun",
+              "en:volatile:adjective",
+              "en:equilibrium:noun",
+              "en:pick-up:phrasal-verb",
+              "en:look-forward-to:phrasal-verb",
+              "en:carry-out:phrasal-verb",
+              "en:phase-out:phrasal-verb",
+              "en:account-for:phrasal-verb",
+              "en:break-down:phrasal-verb",
+              "en:clarify:verb",
+              "en:margin:noun"
+            ],
+            "created_at": "2026-12-18T00:00:00Z",
+            "updated_at": "2026-12-18T15:17:08Z"
+          }
+        },
+        "review_queue": []
+      },
+      "de": {
+        "progress": {},
+        "decks": {},
+        "review_queue": []
+      }
+    },
+    "courses": {}
+  }
+}

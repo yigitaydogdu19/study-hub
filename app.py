@@ -1,0 +1,1916 @@
+"""Study Hub — Offline-first, babader-inspired Streamlit study application.
+
+Core features:
+- External, schema-versioned data/code separation (Oxford 3000/5000 + phrasal_verbs, persistent progress, isolated courses)
+- Bilingual Turkish / English UI (switchable from top of sidebar)
+- Multi-language vocabulary readiness (English active; German reserved)
+- POS-independent custom decks across mixed levels, groups, and POS tags
+- Click/Space flip flashcards, 1/2/3 keyboard ratings, SpeechSynthesis audio, one-click Review Queue & Quizlet TSV export
+- Opt-in AI Assistant & AI Chat (Gemini + ChatGPT + Local Ollama) with silent offline fallback
+"""
+
+from __future__ import annotations
+
+import random
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import streamlit as st
+
+from src.ai_assistant import (
+    AI_PROVIDERS,
+    PROVIDER_LABELS,
+    AIConfig,
+    draft_course_candidates,
+    draft_vocab_candidates,
+    explain_or_practice_course_card,
+    explain_vocab_card,
+    generate_vocab_practice,
+    probe_ollama,
+    send_chat_message,
+)
+from src.i18n import group_label, nav_label, tr
+from src.importer import (
+    entries_to_csv_string,
+    entries_to_json_string,
+    export_course_to_quizlet_tsv,
+    export_vocab_to_quizlet_tsv,
+    parse_course_csv,
+    parse_course_json,
+    parse_vocab_csv,
+    parse_vocab_json,
+    parse_vocab_lines,
+)
+from src.scaffold import scaffold_course, scaffold_language
+from src.schemas import (
+    CEFR_LEVELS,
+    COMMON_POS_TAGS,
+    VOCAB_GROUPS,
+)
+from src.storage import StudyHubStorage
+from src.ui.components import (
+    mount_flashcard_interactions,
+    render_course_flashcard,
+    render_kpi_strip,
+    render_page_header,
+    render_speech_bar,
+    render_vocab_flashcard,
+)
+from src.ui.theme import apply_theme
+
+BASE_DIR = Path(__file__).resolve().parent
+NAV_PAGE_IDS: tuple[str, ...] = ("study", "library", "import_ai", "ai_chat", "courses")
+STUDY_SCOPE_IDS: tuple[str, ...] = ("all_vocab", "filtered", "custom_deck", "review_queue")
+
+
+def _vocab_mtime_signature(storage: StudyHubStorage, lang_code: str) -> tuple[tuple[str, float], ...]:
+    if not storage.vocab_dir.exists():
+        return ()
+    return tuple(
+        (p.name, p.stat().st_mtime)
+        for p in sorted(storage.vocab_dir.glob(f"{lang_code}_*.json"))
+    )
+
+
+@st.cache_data(show_spinner=False)
+def _load_vocab_cached(
+    base_dir_str: str, lang_code: str, mtime_sig: tuple[tuple[str, float], ...]
+) -> list[dict[str, Any]]:
+    _ = mtime_sig
+    return StudyHubStorage(base_dir_str).load_vocab_entries(lang_code)
+
+
+def _init_session_defaults() -> None:
+    defaults: dict[str, Any] = {
+        "nav_page": "study",
+        "study_mode": "all_vocab",
+        "card_index": 0,
+        "card_flipped": False,
+        "shuffle_seed": None,
+        "study_level": "ALL",
+        "study_group": "ALL",
+        "study_pos": "ALL",
+        "lib_level": "ALL",
+        "lib_group": "ALL",
+        "lib_pos": "ALL",
+        "lib_status": "ALL",
+        "gemini_api_key": "",
+        "openai_api_key": "",
+        "ai_chat_history": [],
+        "ollama_health": None,
+        "card_ai_output": {},
+        "import_staging_rows": [],
+        "import_staging_errors": [],
+        "import_staging_label": "",
+        "ai_staging_rows": [],
+        "ai_staging_target": "vocab",
+        "ai_staging_course": "",
+        "ai_staging_notice": "",
+        "ai_staging_raw": "",
+        "course_card_index": 0,
+        "course_card_flipped": False,
+        "course_queue_only": False,
+        "course_ai_output": {},
+    }
+    for key, value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = value
+    # Migrate any legacy string page/mode names cleanly
+    legacy_nav = {
+        "Study Workspace": "study",
+        "Library & Decks": "library",
+        "Import & AI Studio": "import_ai",
+        "AI Sohbet": "ai_chat",
+        "Course Modules": "courses",
+    }
+    if st.session_state["nav_page"] in legacy_nav:
+        st.session_state["nav_page"] = legacy_nav[st.session_state["nav_page"]]
+    if st.session_state["nav_page"] not in NAV_PAGE_IDS:
+        st.session_state["nav_page"] = "study"
+    if st.session_state["study_mode"] not in STUDY_SCOPE_IDS:
+        st.session_state["study_mode"] = "all_vocab"
+
+
+def _jump_to_review_queue() -> None:
+    st.session_state["nav_page"] = "study"
+    st.session_state["study_mode"] = "review_queue"
+    st.session_state["card_index"] = 0
+    st.session_state["card_flipped"] = False
+
+
+def _clear_study_filters() -> None:
+    st.session_state["study_search"] = None
+    st.session_state["study_level"] = "ALL"
+    st.session_state["study_group"] = "ALL"
+    st.session_state["study_pos"] = "ALL"
+    st.session_state["card_index"] = 0
+    st.session_state["card_flipped"] = False
+
+
+def _clear_library_filters() -> None:
+    st.session_state["lib_search"] = None
+    st.session_state["lib_level"] = "ALL"
+    st.session_state["lib_group"] = "ALL"
+    st.session_state["lib_pos"] = "ALL"
+    st.session_state["lib_status"] = "ALL"
+
+
+def _filter_vocab_entries(
+    entries: list[dict[str, Any]],
+    search_query: str = "",
+    level_filter: str = "ALL",
+    group_filter: str = "ALL",
+    pos_filter: str = "ALL",
+    rating_filter: str = "ALL",
+    progress_map: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    query = (search_query or "").strip().lower()
+    progress_map = progress_map or {}
+    filtered: list[dict[str, Any]] = []
+
+    for entry in entries:
+        if level_filter != "ALL" and entry.get("level") != level_filter:
+            continue
+        if group_filter != "ALL" and entry.get("group") != group_filter:
+            continue
+        if pos_filter != "ALL" and entry.get("pos") != pos_filter:
+            continue
+
+        rec = progress_map.get(entry["id"]) or {}
+        card_rating = str(rec.get("rating") or "new")
+        if rating_filter != "ALL":
+            if rating_filter == "new" and card_rating != "new":
+                continue
+            if rating_filter == "again_hard" and card_rating not in ("again", "hard"):
+                continue
+            if rating_filter == "good" and card_rating != "good":
+                continue
+
+        if query:
+            haystack = " ".join(
+                [
+                    str(entry.get("term") or ""),
+                    str(entry.get("meaning") or ""),
+                    str(entry.get("example") or ""),
+                    str(entry.get("notes") or ""),
+                    str(entry.get("pos") or ""),
+                    " ".join(entry.get("tags") or []),
+                ]
+            ).lower()
+            if query not in haystack:
+                continue
+
+        filtered.append(entry)
+    return filtered
+
+
+def _render_sidebar(
+    storage: StudyHubStorage,
+    state: dict[str, Any],
+    languages: dict[str, dict[str, Any]],
+    active_lang: str,
+    review_queue_count: int,
+) -> tuple[str, str, AIConfig]:
+    prefs = state["preferences"]
+    ai_prefs = prefs["ai"]
+    ui_lang = prefs.get("ui_language", "tr")
+    if ui_lang not in ("tr", "en"):
+        ui_lang = "tr"
+
+    with st.sidebar:
+        # 1) Top-of-sidebar Bilingual UI Selector (Türkçe / English)
+        st.caption(tr(ui_lang, "ui_language"))
+        lang_btn_cols = st.columns(2)
+        with lang_btn_cols[0]:
+            if st.button(
+                "Türkçe",
+                key="btn_ui_lang_tr",
+                type="primary" if ui_lang == "tr" else "secondary",
+                width="stretch",
+            ):
+                if ui_lang != "tr":
+                    prefs["ui_language"] = "tr"
+                    storage.save_state(state)
+                    st.rerun()
+        with lang_btn_cols[1]:
+            if st.button(
+                "English",
+                key="btn_ui_lang_en",
+                type="primary" if ui_lang == "en" else "secondary",
+                width="stretch",
+            ):
+                if ui_lang != "en":
+                    prefs["ui_language"] = "en"
+                    storage.save_state(state)
+                    st.rerun()
+
+        st.html(
+            '<div class="sh-brand">'
+            "<div>"
+            '<div class="sh-brand-title">◈ Study Hub</div>'
+            f'<div class="sh-brand-sub">{tr(ui_lang, "brand_sub")}</div>'
+            "</div>"
+            "</div>"
+        )
+
+        # Theme toggle (babader dark / light)
+        current_theme = prefs.get("theme", "dark")
+        theme_cols = st.columns([3, 2])
+        with theme_cols[0]:
+            st.caption(tr(ui_lang, "interface_theme"))
+        with theme_cols[1]:
+            is_light = st.toggle(
+                tr(ui_lang, "light_mode"),
+                value=(current_theme == "light"),
+                key="theme_toggle_widget",
+                label_visibility="visible",
+            )
+            new_theme = "light" if is_light else "dark"
+            if new_theme != current_theme:
+                prefs["theme"] = new_theme
+                storage.save_state(state)
+                st.rerun()
+
+        # Vocabulary Language switcher (data/deck layer switch without UI rewrite)
+        lang_codes = list(languages.keys())
+        if active_lang not in lang_codes:
+            active_lang = lang_codes[0]
+
+        def _format_lang(code: str) -> str:
+            meta = languages[code]
+            status_tag = "" if meta.get("status") == "active" else tr(ui_lang, "reserved_tag")
+            return f"{meta['name']} ({code}){status_tag}"
+
+        selected_lang = st.selectbox(
+            tr(ui_lang, "vocab_language"),
+            options=lang_codes,
+            index=lang_codes.index(active_lang),
+            format_func=_format_lang,
+        )
+        if selected_lang != active_lang:
+            prefs["active_language"] = selected_lang
+            storage.save_state(state)
+            st.session_state["card_index"] = 0
+            st.session_state["card_flipped"] = False
+            st.session_state["shuffle_seed"] = None
+            st.session_state["study_search"] = None
+            st.session_state["lib_search"] = None
+            st.rerun()
+
+        st.markdown("---")
+
+        # Primary navigation
+        st.radio(
+            "Workspace",
+            options=list(NAV_PAGE_IDS),
+            format_func=lambda pid: nav_label(ui_lang, pid),
+            key="nav_page",
+            label_visibility="collapsed",
+        )
+
+        st.button(
+            tr(ui_lang, "review_queue_btn", n=review_queue_count),
+            width="stretch",
+            on_click=_jump_to_review_queue,
+            help=tr(ui_lang, "review_queue_help"),
+        )
+
+        st.markdown("---")
+
+        # Strictly Opt-In AI Settings (Gemini + ChatGPT + Local Ollama)
+        with st.expander(tr(ui_lang, "ai_expander"), expanded=False):
+            current_provider = str(ai_prefs.get("provider") or "ollama").strip().lower()
+            if current_provider not in AI_PROVIDERS:
+                current_provider = "ollama"
+
+            ai_enabled = st.toggle(
+                tr(ui_lang, "ai_enable"),
+                value=bool(ai_prefs.get("enabled", False)),
+                help=tr(ui_lang, "ai_enable_help"),
+            )
+
+            quick_sw = st.columns(2)
+            with quick_sw[0]:
+                if st.button(
+                    "✦ Gemini",
+                    key="sb_quick_gemini",
+                    type="primary" if current_provider == "gemini" else "secondary",
+                    width="stretch",
+                ):
+                    ai_prefs["provider"] = "gemini"
+                    storage.save_state(state)
+                    st.rerun()
+            with quick_sw[1]:
+                if st.button(
+                    "◈ ChatGPT",
+                    key="sb_quick_chatgpt",
+                    type="primary" if current_provider == "chatgpt" else "secondary",
+                    width="stretch",
+                ):
+                    ai_prefs["provider"] = "chatgpt"
+                    storage.save_state(state)
+                    st.rerun()
+
+            provider_choice = st.selectbox(
+                tr(ui_lang, "primary_provider"),
+                options=list(AI_PROVIDERS),
+                index=AI_PROVIDERS.index(current_provider),
+                format_func=lambda p: PROVIDER_LABELS[p],
+            )
+
+            st.caption("Gemini (Google AI Studio)")
+            gemini_model = st.text_input(
+                "Gemini Model",
+                value=str(ai_prefs.get("gemini_model", "gemini-2.5-flash")),
+                placeholder="gemini-2.5-flash",
+            )
+            st.text_input(
+                "Gemini API Key",
+                type="password",
+                key="gemini_api_key",
+                placeholder="AIza...",
+                help="Never saved to state.json. Can also use GEMINI_API_KEY env var.",
+            )
+
+            st.caption("ChatGPT (OpenAI)")
+            openai_model = st.text_input(
+                "ChatGPT Model",
+                value=str(ai_prefs.get("openai_model", "gpt-4o-mini")),
+                placeholder="gpt-4o-mini",
+            )
+            st.text_input(
+                "OpenAI API Key",
+                type="password",
+                key="openai_api_key",
+                placeholder="sk-...",
+                help="Never saved to state.json. Can also use OPENAI_API_KEY env var.",
+            )
+            openai_base = st.text_input(
+                "OpenAI Base URL",
+                value=str(ai_prefs.get("openai_base_url", "https://api.openai.com/v1")),
+                placeholder="https://api.openai.com/v1",
+            )
+
+            st.caption("Local Ollama")
+            ollama_url = st.text_input(
+                "Ollama Base URL",
+                value=str(ai_prefs.get("ollama_base_url", "http://localhost:11434")),
+                placeholder="http://localhost:11434",
+            )
+            ollama_model = st.text_input(
+                "Ollama Model",
+                value=str(ai_prefs.get("ollama_model", "llama3.1:8b")),
+                placeholder="llama3.1:8b",
+            )
+            timeout_s = st.slider(
+                "Timeout (s)",
+                min_value=3,
+                max_value=60,
+                value=int(ai_prefs.get("timeout_seconds", 15)),
+            )
+
+            ai_changed = (
+                ai_enabled != bool(ai_prefs.get("enabled", False))
+                or provider_choice != str(ai_prefs.get("provider", "ollama"))
+                or gemini_model.strip() != str(ai_prefs.get("gemini_model", "gemini-2.5-flash"))
+                or openai_model.strip() != str(ai_prefs.get("openai_model", "gpt-4o-mini"))
+                or openai_base.strip() != str(ai_prefs.get("openai_base_url", "https://api.openai.com/v1"))
+                or ollama_url.strip() != str(ai_prefs.get("ollama_base_url", ""))
+                or ollama_model.strip() != str(ai_prefs.get("ollama_model", ""))
+                or int(timeout_s) != int(ai_prefs.get("timeout_seconds", 15))
+            )
+            if ai_changed:
+                ai_prefs.update(
+                    {
+                        "enabled": ai_enabled,
+                        "provider": provider_choice,
+                        "gemini_model": gemini_model.strip() or "gemini-2.5-flash",
+                        "openai_model": openai_model.strip() or "gpt-4o-mini",
+                        "openai_base_url": openai_base.strip() or "https://api.openai.com/v1",
+                        "ollama_base_url": ollama_url.strip() or "http://localhost:11434",
+                        "ollama_model": ollama_model.strip() or "llama3.1:8b",
+                        "timeout_seconds": int(timeout_s),
+                    }
+                )
+                storage.save_state(state)
+
+            if st.button(tr(ui_lang, "check_ollama"), width="stretch"):
+                st.session_state["ollama_health"] = probe_ollama(
+                    ai_prefs["ollama_base_url"], timeout_seconds=min(4, int(ai_prefs["timeout_seconds"]))
+                )
+
+            health = st.session_state.get("ollama_health")
+            if health is not None:
+                if health.reachable:
+                    st.success(health.message)
+                    if health.models:
+                        st.caption("Local models: " + ", ".join(health.models[:6]))
+                else:
+                    st.caption(f"● {health.message}")
+            else:
+                st.caption(tr(ui_lang, "active_provider_caption", label=PROVIDER_LABELS[provider_choice]))
+
+    def _safe_secret(name: str) -> str:
+        try:
+            return str(st.secrets.get(name, "") or "")
+        except Exception:
+            return ""
+
+    ai_config = AIConfig.from_preferences(
+        ai_prefs=state["preferences"]["ai"],
+        gemini_api_key=st.session_state.get("gemini_api_key") or _safe_secret("GEMINI_API_KEY"),
+        openai_api_key=st.session_state.get("openai_api_key") or _safe_secret("OPENAI_API_KEY"),
+    )
+    return ui_lang, selected_lang, ai_config
+
+
+# ----------------------------------------------------------------------
+# Page 1: Study Workspace
+# ----------------------------------------------------------------------
+
+
+def _render_empty_language_activation(
+    storage: StudyHubStorage, lang_code: str, lang_meta: dict[str, Any], ui_lang: str
+) -> None:
+    title_txt = (
+        f"{lang_meta['name']} ({lang_code}) Paketi Henüz Boş"
+        if ui_lang == "tr"
+        else f"{lang_meta['name']} ({lang_code}) Pack Not Yet Populated"
+    )
+    body_txt = (
+        "Bu dil ad alanı İngilizce ilerlemenizden tamamen izoledir. Seed dosyasını hemen başlatabilir veya "
+        "<strong>İçe Aktar ve AI Stüdyo</strong> sekmesinden CSV/JSON/satır içe aktarabilirsiniz."
+        if ui_lang == "tr"
+        else "This language namespace is ready and completely isolated from your English progress. "
+        "You can initialize its seed file now or import CSV/JSON/line entries in "
+        "<strong>Import &amp; AI Studio</strong>."
+    )
+    st.html(
+        '<div class="sh-panel">'
+        f'<h3 style="margin-top:0;">{title_txt}</h3>'
+        f'<p style="color:var(--sh-muted);margin-bottom:0.65rem;">{body_txt}</p>'
+        "</div>"
+    )
+    st.code(
+        f'python -m src.scaffold language {lang_code} --name "{lang_meta["name"]}" '
+        f'--native-name "{lang_meta["native_name"]}" --locale "{lang_meta["speech_locale"]}"',
+        language="bash",
+    )
+    btn_txt = (
+        f"Boş data/vocab/{lang_code}_seed.json Oluştur"
+        if ui_lang == "tr"
+        else f"Initialize Empty data/vocab/{lang_code}_seed.json"
+    )
+    if st.button(btn_txt, type="primary"):
+        scaffold_language(
+            base_dir=BASE_DIR,
+            code=lang_code,
+            name=lang_meta["name"],
+            native_name=lang_meta["native_name"],
+            speech_locale=lang_meta["speech_locale"],
+        )
+        st.success(f"data/vocab/{lang_code}_seed.json created.")
+        st.rerun()
+
+
+def _render_study_workspace(
+    storage: StudyHubStorage,
+    state: dict[str, Any],
+    ui_lang: str,
+    lang_code: str,
+    lang_meta: dict[str, Any],
+    entries: list[dict[str, Any]],
+    ai_config: AIConfig,
+) -> None:
+    bucket = storage.ensure_namespace(state, "vocab", lang_code)
+    progress_map: dict[str, dict[str, Any]] = bucket["progress"]
+    decks: dict[str, dict[str, Any]] = bucket["decks"]
+    valid_ids = {e["id"] for e in entries}
+    review_queue_ids = storage.get_review_queue_ids(state, "vocab", lang_code, valid_card_ids=valid_ids)
+    good_count = sum(1 for cid in valid_ids if (progress_map.get(cid) or {}).get("rating") == "good")
+
+    scope_labels = {
+        "all_vocab": tr(ui_lang, "scope_all_vocab"),
+        "filtered": tr(ui_lang, "scope_filtered"),
+        "custom_deck": tr(ui_lang, "scope_custom_deck"),
+        "review_queue": tr(ui_lang, "scope_review_queue"),
+    }
+
+    render_page_header(
+        title=tr(ui_lang, "study_title", lang=lang_meta["name"]),
+        subtitle=tr(ui_lang, "study_subtitle"),
+        right_badge=f"vocab.{lang_code} · {len(entries)}",
+    )
+
+    if not entries:
+        _render_empty_language_activation(storage, lang_code, lang_meta, ui_lang)
+        return
+
+    ctrl_top = st.columns([2.2, 2.0, 1.3, 1.5])
+    with ctrl_top[0]:
+        study_mode = st.selectbox(
+            tr(ui_lang, "study_scope"),
+            options=list(STUDY_SCOPE_IDS),
+            format_func=lambda sid: scope_labels[sid],
+            key="study_mode",
+        )
+    with ctrl_top[1]:
+        current_rate = float(state["preferences"].get("speech_rate", 1.0))
+        speech_rate = st.select_slider(
+            tr(ui_lang, "audio_speed"),
+            options=[0.6, 0.75, 0.85, 1.0, 1.15, 1.3, 1.45],
+            value=min([0.6, 0.75, 0.85, 1.0, 1.15, 1.3, 1.45], key=lambda x: abs(x - current_rate)),
+            format_func=lambda v: f"{v:.2f}×",
+        )
+        if abs(speech_rate - current_rate) > 1e-6:
+            state["preferences"]["speech_rate"] = float(speech_rate)
+            storage.save_state(state)
+    with ctrl_top[2]:
+        st.write("")
+        if st.button(tr(ui_lang, "shuffle_btn"), width="stretch"):
+            st.session_state["shuffle_seed"] = random.randint(1, 999_999)
+            st.session_state["card_index"] = 0
+            st.session_state["card_flipped"] = False
+            st.rerun()
+    with ctrl_top[3]:
+        st.write("")
+        st.button(
+            tr(ui_lang, "queue_short_btn", n=len(review_queue_ids)),
+            width="stretch",
+            on_click=_jump_to_review_queue,
+        )
+
+    entries_by_id = {e["id"]: e for e in entries}
+    all_terms = sorted({e["term"] for e in entries if e.get("term")}, key=str.lower)
+    search_ph = "Kelime yazın..." if ui_lang == "tr" else "Type a word..."
+    session_cards: list[dict[str, Any]] = []
+    export_slug = f"{lang_code}_study"
+
+    if study_mode == "all_vocab":
+        selected_term = st.selectbox(
+            tr(ui_lang, "search_offline"),
+            options=all_terms,
+            index=None,
+            placeholder=search_ph,
+            key="study_search",
+        )
+        if selected_term:
+            session_cards = [e for e in entries if e["term"] == selected_term]
+        else:
+            session_cards = list(entries)
+        export_slug = f"{lang_code}_all_vocabulary"
+    elif study_mode == "review_queue":
+        session_cards = [entries_by_id[cid] for cid in review_queue_ids if cid in entries_by_id]
+        export_slug = f"{lang_code}_review_queue"
+    elif study_mode == "custom_deck":
+        if not decks:
+            st.info(tr(ui_lang, "no_custom_decks_info"))
+            session_cards = []
+        else:
+            deck_ids = list(decks.keys())
+            selected_deck_id = st.selectbox(
+                tr(ui_lang, "select_custom_deck"),
+                options=deck_ids,
+                format_func=lambda did: f"{decks[did]['name']} ({len(decks[did].get('card_ids') or [])})",
+            )
+            deck = decks[selected_deck_id]
+            session_cards = [entries_by_id[cid] for cid in (deck.get("card_ids") or []) if cid in entries_by_id]
+            export_slug = f"{lang_code}_{selected_deck_id}"
+    else:
+        avail_pos = sorted({e.get("pos", "unspecified") for e in entries})
+        f_cols = st.columns([2.0, 1.15, 1.55, 1.3, 1.6])
+        with f_cols[0]:
+            selected_term = st.selectbox(
+                tr(ui_lang, "search_offline"),
+                options=all_terms,
+                index=None,
+                placeholder=search_ph,
+                key="study_search",
+            )
+        with f_cols[1]:
+            sel_level = st.selectbox(
+                tr(ui_lang, "cefr_level"),
+                options=["ALL"] + list(CEFR_LEVELS),
+                format_func=lambda v: tr(ui_lang, "all_option") if v == "ALL" else v,
+                key="study_level",
+            )
+        with f_cols[2]:
+            sel_group = st.selectbox(
+                tr(ui_lang, "sub_group"),
+                options=["ALL"] + list(VOCAB_GROUPS),
+                format_func=lambda v: tr(ui_lang, "all_option") if v == "ALL" else group_label(ui_lang, v),
+                key="study_group",
+            )
+        with f_cols[3]:
+            sel_pos = st.selectbox(
+                tr(ui_lang, "pos_meta"),
+                options=["ALL"] + avail_pos,
+                format_func=lambda v: tr(ui_lang, "all_option") if v == "ALL" else v,
+                key="study_pos",
+            )
+        with f_cols[4]:
+            st.write("")
+            st.button(
+                tr(ui_lang, "clear_filters_btn"),
+                key="btn_clear_study_filters",
+                width="stretch",
+                on_click=_clear_study_filters,
+            )
+
+        if selected_term:
+            session_cards = [e for e in entries if e["term"] == selected_term]
+        else:
+            session_cards = _filter_vocab_entries(
+                entries=entries,
+                level_filter=sel_level,
+                group_filter=sel_group,
+                pos_filter=sel_pos,
+                progress_map=progress_map,
+            )
+
+    current_study_term = st.session_state.get("study_search")
+    if current_study_term != st.session_state.get("_last_study_term"):
+        st.session_state["_last_study_term"] = current_study_term
+        st.session_state["card_index"] = 0
+        st.session_state["card_flipped"] = False
+
+    if st.session_state.get("shuffle_seed") is not None and len(session_cards) > 1:
+        rng = random.Random(st.session_state["shuffle_seed"])
+        session_cards = list(session_cards)
+        rng.shuffle(session_cards)
+
+    # Compact KPI Strip
+    render_kpi_strip(
+        [
+            (tr(ui_lang, "kpi_session"), str(len(session_cards)), scope_labels[study_mode]),
+            (tr(ui_lang, "kpi_mastered"), str(good_count), tr(ui_lang, "kpi_mastered_sub", total=len(entries), lang=lang_code)),
+            (tr(ui_lang, "kpi_queue"), str(len(review_queue_ids)), tr(ui_lang, "kpi_queue_sub")),
+            (tr(ui_lang, "kpi_decks"), str(len(decks)), tr(ui_lang, "kpi_decks_sub")),
+        ]
+    )
+
+    if not session_cards:
+        if study_mode == "review_queue":
+            st.success(tr(ui_lang, "queue_clear_msg"))
+        else:
+            st.info(tr(ui_lang, "no_cards_match"))
+        return
+
+    idx = int(st.session_state.get("card_index", 0)) % len(session_cards)
+    st.session_state["card_index"] = idx
+    card = session_cards[idx]
+    flipped = bool(st.session_state.get("card_flipped", False))
+    card_progress = progress_map.get(card["id"])
+    card_decks = storage.get_card_decks(state, "vocab", lang_code, card["id"])
+
+    render_vocab_flashcard(
+        card=card,
+        flipped=flipped,
+        position=idx + 1,
+        total=len(session_cards),
+        progress_record=card_progress,
+        deck_names=[d["name"] for d in card_decks],
+        ui_lang=ui_lang,
+    )
+
+    nav_cols = st.columns([1.2, 2.2, 1.2, 1.6])
+    with nav_cols[0]:
+        if st.button(tr(ui_lang, "prev_btn"), width="stretch", key="btn_prev_card"):
+            st.session_state["card_index"] = (idx - 1) % len(session_cards)
+            st.session_state["card_flipped"] = False
+            st.rerun()
+    with nav_cols[1]:
+        flip_label = tr(ui_lang, "flip_hide") if flipped else tr(ui_lang, "flip_show")
+        if st.button(flip_label, width="stretch", type="primary", key="btn_flip_card"):
+            st.session_state["card_flipped"] = not flipped
+            st.rerun()
+    with nav_cols[2]:
+        if st.button(tr(ui_lang, "next_btn"), width="stretch", key="btn_next_card"):
+            st.session_state["card_index"] = (idx + 1) % len(session_cards)
+            st.session_state["card_flipped"] = False
+            st.rerun()
+    with nav_cols[3]:
+        tsv_data = export_vocab_to_quizlet_tsv(session_cards, include_example=True)
+        st.download_button(
+            tr(ui_lang, "quizlet_tsv_btn"),
+            data=tsv_data,
+            file_name=f"{export_slug}_quizlet.tsv",
+            mime="text/tab-separated-values",
+            width="stretch",
+            help=tr(ui_lang, "quizlet_tsv_help"),
+        )
+
+    rate_cols = st.columns(3)
+    with rate_cols[0]:
+        if st.button(tr(ui_lang, "rate_again"), width="stretch", key="btn_rate_again"):
+            storage.record_rating(state, "vocab", lang_code, card["id"], "again")
+            st.session_state["card_index"] = (idx + 1) % len(session_cards)
+            st.session_state["card_flipped"] = False
+            st.rerun()
+    with rate_cols[1]:
+        if st.button(tr(ui_lang, "rate_hard"), width="stretch", key="btn_rate_hard"):
+            storage.record_rating(state, "vocab", lang_code, card["id"], "hard")
+            st.session_state["card_index"] = (idx + 1) % len(session_cards)
+            st.session_state["card_flipped"] = False
+            st.rerun()
+    with rate_cols[2]:
+        if st.button(tr(ui_lang, "rate_good"), width="stretch", key="btn_rate_good"):
+            storage.record_rating(state, "vocab", lang_code, card["id"], "good")
+            if study_mode != "review_queue":
+                st.session_state["card_index"] = (idx + 1) % max(1, len(session_cards))
+            st.session_state["card_flipped"] = False
+            st.rerun()
+
+    render_speech_bar(
+        term=card.get("term", ""),
+        example=card.get("example", ""),
+        locale=lang_meta.get("speech_locale", "en-US"),
+        speech_rate=float(state["preferences"].get("speech_rate", 1.0)),
+        theme_name=state["preferences"].get("theme", "dark"),
+        ui_lang=ui_lang,
+    )
+    mount_flashcard_interactions()
+
+    lower_cols = st.columns([1.2, 1.8])
+    with lower_cols[0]:
+        with st.expander(tr(ui_lang, "assign_decks_exp"), expanded=False):
+            if not decks:
+                st.caption(tr(ui_lang, "create_deck_hint"))
+            else:
+                current_deck_ids = [d["id"] for d in card_decks]
+                picked = st.multiselect(
+                    tr(ui_lang, "deck_membership"),
+                    options=list(decks.keys()),
+                    default=current_deck_ids,
+                    format_func=lambda did: decks[did]["name"],
+                    key=f"card_decks_pick_{card['id']}",
+                )
+                if st.button(tr(ui_lang, "save_deck_membership"), key=f"save_card_decks_{card['id']}", width="stretch"):
+                    storage.set_card_decks(state, "vocab", lang_code, card["id"], picked)
+                    st.success(tr(ui_lang, "deck_membership_saved"))
+                    st.rerun()
+
+    with lower_cols[1]:
+        with st.expander(tr(ui_lang, "ai_card_helper_exp"), expanded=False):
+            if not ai_config.enabled:
+                st.caption(tr(ui_lang, "ai_off_hint"))
+            ai_btn_cols = st.columns(3)
+            cache_key = f"{lang_code}:{card['id']}"
+            with ai_btn_cols[0]:
+                if st.button(tr(ui_lang, "ai_explain_btn"), key=f"ai_explain_{card['id']}", width="stretch"):
+                    with st.spinner("..."):
+                        st.session_state["card_ai_output"][cache_key] = explain_vocab_card(ai_config, card)
+            with ai_btn_cols[1]:
+                if st.button(tr(ui_lang, "ai_cloze_btn"), key=f"ai_cloze_{card['id']}", width="stretch"):
+                    with st.spinner("..."):
+                        st.session_state["card_ai_output"][cache_key] = generate_vocab_practice(
+                            ai_config, [card], mode_kind="examples_and_cloze"
+                        )
+            with ai_btn_cols[2]:
+                if st.button(tr(ui_lang, "ai_mcq_btn"), key=f"ai_mcq_{card['id']}", width="stretch"):
+                    with st.spinner("..."):
+                        st.session_state["card_ai_output"][cache_key] = generate_vocab_practice(
+                            ai_config, [card], mode_kind="mcq"
+                        )
+
+            ai_res = st.session_state["card_ai_output"].get(cache_key)
+            if ai_res is not None:
+                if ai_res.notice:
+                    st.caption(f"Mode: `{ai_res.mode}` · {ai_res.notice}")
+                if ai_res.content:
+                    st.markdown(ai_res.content)
+
+
+# ----------------------------------------------------------------------
+# Page 2: Library, Custom Decks & Quizlet Export (No Horizontal Scroll!)
+# ----------------------------------------------------------------------
+
+
+def _render_library_and_decks(
+    storage: StudyHubStorage,
+    state: dict[str, Any],
+    ui_lang: str,
+    lang_code: str,
+    lang_meta: dict[str, Any],
+    entries: list[dict[str, Any]],
+    ai_config: AIConfig,
+) -> None:
+    bucket = storage.ensure_namespace(state, "vocab", lang_code)
+    progress_map = bucket["progress"]
+    decks = bucket["decks"]
+    review_queue_ids = storage.get_review_queue_ids(
+        state, "vocab", lang_code, valid_card_ids={e["id"] for e in entries}
+    )
+
+    render_page_header(
+        title=tr(ui_lang, "lib_title", lang=lang_meta["name"]),
+        subtitle=tr(ui_lang, "lib_subtitle"),
+        right_badge=tr(ui_lang, "lib_badge", n=len(entries)),
+    )
+
+    if not entries:
+        _render_empty_language_activation(storage, lang_code, lang_meta, ui_lang)
+        return
+
+    status_labels = {
+        "ALL": tr(ui_lang, "status_all"),
+        "new": tr(ui_lang, "status_new"),
+        "again_hard": tr(ui_lang, "status_again_hard"),
+        "good": tr(ui_lang, "status_good"),
+    }
+    avail_pos = sorted({e.get("pos", "unspecified") for e in entries})
+    all_terms = sorted({e["term"] for e in entries if e.get("term")}, key=str.lower)
+    search_ph = "Kelime yazın..." if ui_lang == "tr" else "Type a word..."
+
+    # Row 1: Autocomplete Word Search (overrides filters) + One-Click Show All
+    top_f = st.columns([3.4, 1.6])
+    with top_f[0]:
+        selected_lib_term = st.selectbox(
+            tr(ui_lang, "lib_search"),
+            options=all_terms,
+            index=None,
+            placeholder=search_ph,
+            key="lib_search",
+        )
+    with top_f[1]:
+        st.write("")
+        st.button(
+            tr(ui_lang, "clear_filters_btn"),
+            key="btn_clear_lib_filters",
+            width="stretch",
+            on_click=_clear_library_filters,
+        )
+
+    # Row 2: CEFR, Group, POS, Status — all defaulting to "All / Tümü"
+    f_cols = st.columns(4)
+    with f_cols[0]:
+        sel_level = st.selectbox(
+            tr(ui_lang, "cefr_level"),
+            options=["ALL"] + list(CEFR_LEVELS),
+            format_func=lambda v: tr(ui_lang, "all_option") if v == "ALL" else v,
+            key="lib_level",
+        )
+    with f_cols[1]:
+        sel_group = st.selectbox(
+            tr(ui_lang, "sub_group"),
+            options=["ALL"] + list(VOCAB_GROUPS),
+            format_func=lambda v: tr(ui_lang, "all_option") if v == "ALL" else group_label(ui_lang, v),
+            key="lib_group",
+        )
+    with f_cols[2]:
+        sel_pos = st.selectbox(
+            tr(ui_lang, "pos_meta"),
+            options=["ALL"] + avail_pos,
+            format_func=lambda v: tr(ui_lang, "all_option") if v == "ALL" else v,
+            key="lib_pos",
+        )
+    with f_cols[3]:
+        rating_filter = st.selectbox(
+            tr(ui_lang, "lib_status"),
+            options=["ALL", "new", "again_hard", "good"],
+            format_func=lambda v: status_labels[v],
+            key="lib_status",
+        )
+
+    if selected_lib_term:
+        filtered = [e for e in entries if e["term"] == selected_lib_term]
+    else:
+        filtered = _filter_vocab_entries(
+            entries=entries,
+            level_filter=sel_level,
+            group_filter=sel_group,
+            pos_filter=sel_pos,
+            rating_filter=rating_filter,
+            progress_map=progress_map,
+        )
+
+    st.caption(tr(ui_lang, "showing_rows", shown=len(filtered), total=len(entries), lang=lang_code))
+
+    # Compact, wrapped, zero-horizontal-scroll table (hides Origin & overflowing columns)
+    if filtered:
+        table_rows = []
+        for e in filtered:
+            rec = progress_map.get(e["id"]) or {}
+            raw_status = str(rec.get("rating") or "new")
+            status_disp = {
+                "new": tr(ui_lang, "status_new"),
+                "again": tr(ui_lang, "fc_kbd_again"),
+                "hard": tr(ui_lang, "fc_kbd_hard"),
+                "good": tr(ui_lang, "fc_kbd_good"),
+            }.get(raw_status, raw_status.upper())
+            meaning_cell = (
+                f"{e['meaning_tr']} — {e['meaning']}"
+                if (ui_lang == "tr" and e.get("meaning_tr") and e.get("meaning"))
+                else (e.get("meaning_tr") or e.get("meaning") or "")
+            )
+            table_rows.append(
+                {
+                    "term": e["term"],
+                    "level": e["level"],
+                    "group": group_label(ui_lang, e["group"]),
+                    "pos": e["pos"],
+                    "meaning": meaning_cell,
+                    "status": status_disp,
+                }
+            )
+        st.dataframe(
+            pd.DataFrame(table_rows),
+            width="stretch",
+            hide_index=True,
+            height=430,
+            row_height=56,
+            column_config={
+                "term": st.column_config.TextColumn(tr(ui_lang, "col_term"), width=125),
+                "level": st.column_config.TextColumn(tr(ui_lang, "col_level"), width=58),
+                "group": st.column_config.TextColumn(tr(ui_lang, "col_group"), width=120),
+                "pos": st.column_config.TextColumn(tr(ui_lang, "col_pos"), width=84),
+                "meaning": st.column_config.TextColumn(tr(ui_lang, "col_meaning"), width="large"),
+                "status": st.column_config.TextColumn(tr(ui_lang, "col_status"), width=74),
+            },
+        )
+    else:
+        st.info(tr(ui_lang, "no_cards_match"))
+
+    st.markdown("---")
+    tab_decks, tab_export, tab_practice = st.tabs(
+        [tr(ui_lang, "tab_decks"), tr(ui_lang, "tab_export"), tr(ui_lang, "tab_practice")]
+    )
+
+    with tab_decks:
+        c_left, c_right = st.columns([1.15, 1.35])
+        with c_left:
+            st.subheader(tr(ui_lang, "create_deck_heading"))
+            with st.form("create_deck_form", clear_on_submit=True):
+                deck_name = st.text_input(
+                    tr(ui_lang, "deck_name_label"),
+                    placeholder=tr(ui_lang, "deck_name_ph"),
+                )
+                deck_desc = st.text_input(
+                    tr(ui_lang, "deck_desc_label"),
+                    placeholder=tr(ui_lang, "deck_desc_ph"),
+                )
+                src_choice = st.radio(
+                    tr(ui_lang, "deck_source_label"),
+                    options=["filtered", "all_vocab", "empty"],
+                    format_func=lambda k: {
+                        "all_vocab": tr(ui_lang, "deck_src_all", n=len(entries)),
+                        "filtered": tr(ui_lang, "deck_src_filtered", n=len(filtered)),
+                        "empty": tr(ui_lang, "deck_src_empty"),
+                    }[k],
+                )
+                submitted = st.form_submit_button(
+                    tr(ui_lang, "create_deck_submit"), type="primary", width="stretch"
+                )
+                if submitted:
+                    if not deck_name.strip():
+                        st.error(tr(ui_lang, "deck_name_required"))
+                    else:
+                        if src_choice == "all_vocab":
+                            init_ids = [e["id"] for e in entries]
+                        elif src_choice == "filtered":
+                            init_ids = [e["id"] for e in filtered]
+                        else:
+                            init_ids = []
+                        storage.create_deck(state, "vocab", lang_code, deck_name, deck_desc, init_ids)
+                        st.success(tr(ui_lang, "deck_created_ok", name=deck_name.strip(), n=len(init_ids)))
+                        st.rerun()
+
+        with c_right:
+            st.subheader(tr(ui_lang, "manage_decks_heading"))
+            if not decks:
+                st.caption(tr(ui_lang, "no_decks_yet"))
+            else:
+                all_valid_ids = {e["id"] for e in entries}
+                for did, deck in list(decks.items()):
+                    valid_members = [cid for cid in (deck.get("card_ids") or []) if cid in all_valid_ids]
+                    with st.expander(f"{deck['name']}  ·  {len(valid_members)}", expanded=False):
+                        if deck.get("description"):
+                            st.caption(deck["description"])
+                        action_cols = st.columns([1.4, 1.4, 1.1, 0.9])
+                        with action_cols[0]:
+                            if st.button(
+                                tr(ui_lang, "add_filtered_to_deck", n=len(filtered)),
+                                key=f"add_filtered_{did}",
+                                width="stretch",
+                                disabled=(len(filtered) == 0),
+                            ):
+                                added = storage.add_cards_to_deck(
+                                    state, "vocab", lang_code, did, [e["id"] for e in filtered]
+                                )
+                                st.success(f"+{added}")
+                                st.rerun()
+                        with action_cols[1]:
+                            if st.button(
+                                tr(ui_lang, "add_all_to_deck", n=len(entries)),
+                                key=f"add_all_{did}",
+                                width="stretch",
+                            ):
+                                added = storage.add_cards_to_deck(
+                                    state, "vocab", lang_code, did, [e["id"] for e in entries]
+                                )
+                                st.success(f"+{added}")
+                                st.rerun()
+                        with action_cols[2]:
+                            deck_entries = [e for e in entries if e["id"] in set(valid_members)]
+                            st.download_button(
+                                "⬇ TSV",
+                                data=export_vocab_to_quizlet_tsv(deck_entries, include_example=True),
+                                file_name=f"{lang_code}_{did}_quizlet.tsv",
+                                mime="text/tab-separated-values",
+                                key=f"dl_deck_{did}",
+                                width="stretch",
+                            )
+                        with action_cols[3]:
+                            if st.button(tr(ui_lang, "delete_deck_btn"), key=f"del_deck_{did}", width="stretch"):
+                                storage.delete_deck(state, "vocab", lang_code, did)
+                                st.rerun()
+
+                st.markdown(f"##### {tr(ui_lang, 'quick_multi_deck')}")
+                picker_pool = filtered[:300] if filtered else entries[:300]
+                card_map = {e["id"]: e for e in picker_pool}
+                picked_card_id = st.selectbox(
+                    tr(ui_lang, "choose_card"),
+                    options=list(card_map.keys()),
+                    format_func=lambda cid: f"{card_map[cid]['term']} ({card_map[cid]['level']} · {card_map[cid]['pos']})",
+                )
+                current_dids = [d["id"] for d in storage.get_card_decks(state, "vocab", lang_code, picked_card_id)]
+                new_dids = st.multiselect(
+                    tr(ui_lang, "belongs_to_decks"),
+                    options=list(decks.keys()),
+                    default=current_dids,
+                    format_func=lambda did: decks[did]["name"],
+                    key=f"lib_card_decks_{picked_card_id}",
+                )
+                if st.button(tr(ui_lang, "update_card_decks"), key="btn_update_lib_card_decks"):
+                    storage.set_card_decks(state, "vocab", lang_code, picked_card_id, new_dids)
+                    st.success(tr(ui_lang, "updated_deck_members"))
+                    st.rerun()
+
+    with tab_export:
+        export_keys = ["all_vocab", "filtered", "review_queue"] + [f"deck:{did}" for did in decks.keys()]
+
+        def _fmt_export(k: str) -> str:
+            if k == "all_vocab":
+                return tr(ui_lang, "export_all_vocab", n=len(entries))
+            if k == "filtered":
+                return tr(ui_lang, "export_filtered", n=len(filtered))
+            if k == "review_queue":
+                return tr(ui_lang, "export_queue", n=len(review_queue_ids))
+            did = k.split(":", 1)[1]
+            return f"Deck: {decks[did]['name']}"
+
+        chosen_key = st.selectbox(tr(ui_lang, "export_scope"), options=export_keys, format_func=_fmt_export)
+        opt_cols = st.columns(2)
+        with opt_cols[0]:
+            inc_ex = st.checkbox(tr(ui_lang, "inc_example_chk"), value=True)
+        with opt_cols[1]:
+            inc_meta = st.checkbox(tr(ui_lang, "inc_meta_chk"), value=False)
+
+        by_id = {e["id"]: e for e in entries}
+        if chosen_key == "all_vocab":
+            export_cards = entries
+            file_stem = f"{lang_code}_all_vocabulary"
+        elif chosen_key == "filtered":
+            export_cards = filtered
+            file_stem = f"{lang_code}_filtered"
+        elif chosen_key == "review_queue":
+            export_cards = [by_id[cid] for cid in review_queue_ids if cid in by_id]
+            file_stem = f"{lang_code}_review_queue"
+        else:
+            did = chosen_key.split(":", 1)[1]
+            matched_deck = decks.get(did)
+            export_cards = (
+                [by_id[cid] for cid in (matched_deck.get("card_ids") or []) if cid in by_id]
+                if matched_deck
+                else []
+            )
+            file_stem = f"{lang_code}_{did}"
+
+        tsv_payload = export_vocab_to_quizlet_tsv(
+            export_cards, include_example=inc_ex, include_metadata=inc_meta
+        )
+        dl_cols = st.columns([1.6, 1.4, 2.0])
+        with dl_cols[0]:
+            st.download_button(
+                tr(ui_lang, "download_tsv", n=len(export_cards)),
+                data=tsv_payload,
+                file_name=f"{file_stem}_quizlet.tsv",
+                mime="text/tab-separated-values",
+                type="primary",
+                width="stretch",
+                disabled=(len(export_cards) == 0),
+            )
+        with dl_cols[1]:
+            st.download_button(
+                tr(ui_lang, "download_csv"),
+                data=entries_to_csv_string(export_cards),
+                file_name=f"{file_stem}.csv",
+                mime="text/csv",
+                width="stretch",
+                disabled=(len(export_cards) == 0),
+            )
+        with st.expander(tr(ui_lang, "tsv_preview"), expanded=False):
+            preview_text = "\n".join(tsv_payload.splitlines()[:100])
+            st.text_area("TSV Preview", value=preview_text, height=180, label_visibility="collapsed")
+
+    with tab_practice:
+        practice_pool = filtered[:200] if filtered else entries[:200]
+        by_id_p = {e["id"]: e for e in practice_pool}
+        chosen_ids = st.multiselect(
+            tr(ui_lang, "choose_card"),
+            options=list(by_id_p.keys()),
+            default=list(by_id_p.keys())[:3],
+            format_func=lambda cid: f"{by_id_p[cid]['term']} ({by_id_p[cid]['level']} · {group_label(ui_lang, by_id_p[cid]['group'])})",
+            max_selections=6,
+        )
+        p_cols = st.columns([1.6, 1.4])
+        with p_cols[0]:
+            practice_kind = st.selectbox(
+                "Format",
+                options=["examples_and_cloze", "mcq", "examples"],
+                format_func=lambda k: {
+                    "examples_and_cloze": "Examples + Cloze" if ui_lang == "en" else "Örnek Cümle + Boşluk Doldurma",
+                    "mcq": "4-Option Mini MCQ" if ui_lang == "en" else "4 Şıklı Mini Test (MCQ)",
+                    "examples": "Spoken vs Formal Examples" if ui_lang == "en" else "Günlük vs Resmi Örnek Cümleler",
+                }[k],
+            )
+        with p_cols[1]:
+            st.write("")
+            run_batch = st.button(
+                "Generate Practice" if ui_lang == "en" else "Pratik Üret",
+                type="primary",
+                width="stretch",
+            )
+
+        if run_batch:
+            selected_cards = [by_id_p[cid] for cid in chosen_ids if cid in by_id_p]
+            with st.spinner("..."):
+                res = generate_vocab_practice(ai_config, selected_cards, mode_kind=practice_kind)
+            if res.notice:
+                st.caption(f"Mode: `{res.mode}` · {res.notice}")
+            if res.content:
+                st.markdown(res.content)
+
+
+# ----------------------------------------------------------------------
+# Page 3: Bulk Import & AI Candidate Drafter (Staging Preview)
+# ----------------------------------------------------------------------
+
+
+def _render_import_and_ai_studio(
+    storage: StudyHubStorage,
+    state: dict[str, Any],
+    ui_lang: str,
+    lang_code: str,
+    lang_meta: dict[str, Any],
+    entries: list[dict[str, Any]],
+    ai_config: AIConfig,
+) -> None:
+    bucket = storage.ensure_namespace(state, "vocab", lang_code)
+    decks = bucket["decks"]
+    existing_ids = {e["id"] for e in entries}
+    existing_keys = {(e["term"].strip().lower(), e["pos"].strip().lower()) for e in entries}
+
+    render_page_header(
+        title=tr(ui_lang, "import_title"),
+        subtitle=tr(ui_lang, "import_subtitle"),
+        right_badge=f"vocab.{lang_code}",
+    )
+
+    tab_bulk, tab_ai = st.tabs([tr(ui_lang, "tab_bulk_import"), tr(ui_lang, "tab_ai_drafter")])
+
+    with tab_bulk:
+        fmt = st.radio(
+            "Format",
+            options=["CSV", "JSON", "Quick Lines"],
+            horizontal=True,
+        )
+        def_cols = st.columns(4)
+        with def_cols[0]:
+            def_level = st.selectbox(tr(ui_lang, "cefr_level"), options=list(CEFR_LEVELS), index=2)
+        with def_cols[1]:
+            def_group = st.selectbox(
+                tr(ui_lang, "sub_group"),
+                options=list(VOCAB_GROUPS),
+                format_func=lambda g: group_label(ui_lang, g),
+            )
+        with def_cols[2]:
+            def_pos = st.selectbox(tr(ui_lang, "pos_meta"), options=list(COMMON_POS_TAGS), index=0)
+        with def_cols[3]:
+            deck_options = ["(None)"] + list(decks.keys())
+            target_deck = st.selectbox(
+                tr(ui_lang, "belongs_to_decks"),
+                options=deck_options,
+                format_func=lambda d: "—" if d == "(None)" else decks[d]["name"],
+            )
+
+        raw_text = ""
+        if fmt in ("CSV", "JSON"):
+            uploaded = st.file_uploader(
+                f"{fmt} Dosyası Yükle" if ui_lang == "tr" else f"Upload {fmt} file",
+                type=["csv", "txt"] if fmt == "CSV" else ["json"],
+                key=f"uploader_{fmt}",
+            )
+            if uploaded is not None:
+                raw_text = uploaded.getvalue().decode("utf-8", errors="replace")
+
+        placeholder_map = {
+            "CSV": "term,level,group,pos,meaning,example,notes,source_list,tags\nmitigate,C1,formal_written,verb,to make less severe,Hedging helps mitigate risk.,Collocation: mitigate risk,oxford_5000,finance;risk",
+            "JSON": '[{"term": "pragmatic", "level": "C1", "group": "formal_written", "pos": "adjective", "meaning": "practical and realistic", "example": "She offered a pragmatic plan."}]',
+            "Quick Lines": "cut back on | to reduce spending or usage | Families cut back on travel. | B2 | phrasal_verbs | phrasal verb",
+        }
+        pasted = st.text_area(
+            f"{fmt} İçeriği Yapıştır" if ui_lang == "tr" else f"Or Paste {fmt} Content",
+            value=raw_text,
+            height=160,
+            placeholder=placeholder_map[fmt],
+        )
+
+        if st.button(
+            "Doğrula ve Önizle" if ui_lang == "tr" else "Validate & Preview Staging",
+            type="primary",
+        ):
+            if fmt == "CSV":
+                parsed = parse_vocab_csv(pasted, lang_code, def_level, def_group, def_pos)
+            elif fmt == "JSON":
+                parsed = parse_vocab_json(pasted, lang_code)
+            else:
+                parsed = parse_vocab_lines(pasted, lang_code, def_level, def_group, def_pos)
+            st.session_state["import_staging_rows"] = parsed.rows
+            st.session_state["import_staging_errors"] = parsed.errors
+            st.session_state["import_staging_label"] = f"{fmt} ({lang_code})"
+
+        if st.session_state["import_staging_errors"]:
+            with st.expander(f"Warnings ({len(st.session_state['import_staging_errors'])})", expanded=True):
+                for err in st.session_state["import_staging_errors"]:
+                    st.warning(err)
+
+        staged_import = st.session_state["import_staging_rows"]
+        if staged_import:
+            preview_records = []
+            new_count = 0
+            dup_count = 0
+            for row in staged_import:
+                is_dup = row["id"] in existing_ids or (
+                    row["term"].strip().lower(),
+                    row["pos"].strip().lower(),
+                ) in existing_keys
+                if is_dup:
+                    dup_count += 1
+                else:
+                    new_count += 1
+                preview_records.append(
+                    {
+                        tr(ui_lang, "col_status"): "DUP" if is_dup else "NEW",
+                        tr(ui_lang, "col_term"): row["term"],
+                        tr(ui_lang, "col_level"): row["level"],
+                        tr(ui_lang, "col_group"): group_label(ui_lang, row["group"]),
+                        tr(ui_lang, "col_pos"): row["pos"],
+                        tr(ui_lang, "col_meaning"): row["meaning"],
+                    }
+                )
+            st.info(f"**{new_count}** new · **{dup_count}** duplicates")
+            st.dataframe(pd.DataFrame(preview_records), width="stretch", hide_index=True, row_height=52)
+
+            act_cols = st.columns([1.8, 1.2])
+            with act_cols[0]:
+                if st.button(tr(ui_lang, "confirm_merge_vocab"), type="primary", width="stretch"):
+                    report = storage.merge_vocab_entries(
+                        language=lang_code,
+                        raw_entries=staged_import,
+                        state=state,
+                        target_deck_id=None if target_deck == "(None)" else target_deck,
+                    )
+                    st.session_state["import_staging_rows"] = []
+                    st.session_state["import_staging_errors"] = []
+                    st.success(f"+{report.added} added, {report.skipped_duplicates} skipped.")
+                    st.rerun()
+            with act_cols[1]:
+                if st.button(tr(ui_lang, "discard_preview"), width="stretch"):
+                    st.session_state["import_staging_rows"] = []
+                    st.session_state["import_staging_errors"] = []
+                    st.rerun()
+
+    with tab_ai:
+        courses = storage.list_courses()
+        target_kind = st.radio(
+            "Hedef" if ui_lang == "tr" else "Draft Target Namespace",
+            options=["vocab", "course"],
+            horizontal=True,
+            format_func=lambda k: (
+                f"vocab.{lang_code} ({lang_meta['name']})"
+                if k == "vocab"
+                else f"courses ({len(courses)})"
+            ),
+        )
+
+        if target_kind == "vocab":
+            ai_cols = st.columns([1.2, 1.6, 1.0])
+            with ai_cols[0]:
+                draft_level = st.selectbox(tr(ui_lang, "cefr_level"), options=list(CEFR_LEVELS), index=2, key="ai_draft_lvl")
+            with ai_cols[1]:
+                draft_group = st.selectbox(
+                    tr(ui_lang, "sub_group"),
+                    options=list(VOCAB_GROUPS),
+                    index=2,
+                    format_func=lambda g: group_label(ui_lang, g),
+                    key="ai_draft_grp",
+                )
+            with ai_cols[2]:
+                draft_count = st.number_input("Adet" if ui_lang == "tr" else "Count", min_value=1, max_value=15, value=5, step=1)
+            draft_prompt = st.text_area(
+                "Konu / Yönerge" if ui_lang == "tr" else "Topic / Instructions",
+                placeholder="e.g., B1-B2 business_economics terms on inflation and fiscal policy",
+                height=90,
+            )
+            if st.button("Aday Kelime Taslağı Üret" if ui_lang == "tr" else "Draft Vocabulary Candidates", type="primary"):
+                if not draft_prompt.strip():
+                    st.error("Prompt required.")
+                else:
+                    with st.spinner("..."):
+                        resp = draft_vocab_candidates(
+                            config=ai_config,
+                            topic_prompt=draft_prompt,
+                            language=lang_code,
+                            level=draft_level,
+                            group=draft_group,
+                            count=int(draft_count),
+                        )
+                    st.session_state["ai_staging_target"] = "vocab"
+                    st.session_state["ai_staging_rows"] = resp.staged_rows
+                    st.session_state["ai_staging_notice"] = f"Mode: `{resp.mode}` · {resp.notice}"
+                    st.session_state["ai_staging_raw"] = resp.content
+        else:
+            if not courses:
+                st.info(
+                    "Henüz ders modülü yok. Ders Modülleri sekmesinden veya CLI ile ekleyebilirsiniz."
+                    if ui_lang == "tr"
+                    else "No isolated course modules exist yet. Scaffold one in Course Modules or via CLI."
+                )
+            else:
+                course_by_slug = {c["slug"]: c for c in courses}
+                selected_course_slug = st.selectbox(
+                    "Course Module",
+                    options=list(course_by_slug.keys()),
+                    format_func=lambda s: f"{course_by_slug[s]['title']} ({s})",
+                )
+                draft_count = st.number_input("Count", min_value=1, max_value=15, value=5, step=1, key="ai_c_cnt")
+                course_prompt = st.text_area("Topic / Lecture Notes", height=100)
+                if st.button("Draft Course Card Candidates", type="primary"):
+                    if course_prompt.strip():
+                        c_meta = course_by_slug[selected_course_slug]
+                        with st.spinner("..."):
+                            resp = draft_course_candidates(
+                                config=ai_config,
+                                course_slug=selected_course_slug,
+                                course_title=c_meta["title"],
+                                language=c_meta["language"],
+                                topic_prompt=course_prompt,
+                                count=int(draft_count),
+                            )
+                        st.session_state["ai_staging_target"] = "course"
+                        st.session_state["ai_staging_course"] = selected_course_slug
+                        st.session_state["ai_staging_rows"] = resp.staged_rows
+                        st.session_state["ai_staging_notice"] = f"Mode: `{resp.mode}` · {resp.notice}"
+                        st.session_state["ai_staging_raw"] = resp.content
+
+        if st.session_state["ai_staging_notice"]:
+            st.caption(st.session_state["ai_staging_notice"])
+
+        staged_ai = st.session_state["ai_staging_rows"]
+        if staged_ai:
+            if st.session_state["ai_staging_target"] == "vocab":
+                df_stage = pd.DataFrame(
+                    [
+                        {
+                            "term": r.get("term", ""),
+                            "level": r.get("level", "B1"),
+                            "group": r.get("group", "daily_spoken"),
+                            "pos": r.get("pos", "unspecified"),
+                            "meaning": r.get("meaning", ""),
+                            "example": r.get("example", ""),
+                            "notes": r.get("notes", ""),
+                        }
+                        for r in staged_ai
+                    ]
+                )
+                edited_df = st.data_editor(df_stage, num_rows="dynamic", width="stretch", key="ai_vocab_editor")
+                edited_rows = edited_df.fillna("").to_dict(orient="records")
+
+                dl_cols = st.columns(2)
+                with dl_cols[0]:
+                    st.download_button(
+                        "⬇ CSV",
+                        data=entries_to_csv_string(edited_rows),
+                        file_name=f"{lang_code}_ai_staged.csv",
+                        mime="text/csv",
+                        width="stretch",
+                    )
+                with dl_cols[1]:
+                    st.download_button(
+                        "⬇ JSON",
+                        data=entries_to_json_string(edited_rows, language=lang_code),
+                        file_name=f"{lang_code}_ai_staged.json",
+                        mime="application/json",
+                        width="stretch",
+                    )
+
+                ai_deck_opt = ["(None)"] + list(decks.keys())
+                ai_target_deck = st.selectbox(
+                    tr(ui_lang, "belongs_to_decks"),
+                    options=ai_deck_opt,
+                    format_func=lambda d: "—" if d == "(None)" else decks[d]["name"],
+                    key="ai_merge_deck",
+                )
+                btn_cols = st.columns([1.8, 1.2])
+                with btn_cols[0]:
+                    if st.button(tr(ui_lang, "confirm_merge_vocab"), type="primary", width="stretch", key="ai_commit_v"):
+                        report = storage.merge_vocab_entries(
+                            language=lang_code,
+                            raw_entries=edited_rows,
+                            state=state,
+                            target_deck_id=None if ai_target_deck == "(None)" else ai_target_deck,
+                        )
+                        st.session_state["ai_staging_rows"] = []
+                        st.session_state["ai_staging_notice"] = ""
+                        st.success(f"+{report.added} added, {report.skipped_duplicates} skipped.")
+                        st.rerun()
+                with btn_cols[1]:
+                    if st.button(tr(ui_lang, "discard_preview"), width="stretch", key="ai_disc_v"):
+                        st.session_state["ai_staging_rows"] = []
+                        st.session_state["ai_staging_notice"] = ""
+                        st.rerun()
+            else:
+                target_slug = st.session_state["ai_staging_course"]
+                df_cstage = pd.DataFrame(
+                    [
+                        {
+                            "topic": r.get("topic", "General"),
+                            "prompt": r.get("prompt", ""),
+                            "answer": r.get("answer", ""),
+                            "explanation": r.get("explanation", ""),
+                            "difficulty": r.get("difficulty", "core"),
+                        }
+                        for r in staged_ai
+                    ]
+                )
+                edited_cdf = st.data_editor(df_cstage, num_rows="dynamic", width="stretch", key="ai_course_editor")
+                edited_crows = edited_cdf.fillna("").to_dict(orient="records")
+                c_btn_cols = st.columns([1.8, 1.2])
+                with c_btn_cols[0]:
+                    if st.button(f"✓ Merge -> courses.{target_slug}", type="primary", width="stretch"):
+                        report = storage.merge_course_cards(target_slug, edited_crows)
+                        st.session_state["ai_staging_rows"] = []
+                        st.session_state["ai_staging_notice"] = ""
+                        st.success(f"+{report.added} added.")
+                        st.rerun()
+                with c_btn_cols[1]:
+                    if st.button(tr(ui_lang, "discard_preview"), key="discard_course_stage", width="stretch"):
+                        st.session_state["ai_staging_rows"] = []
+                        st.session_state["ai_staging_notice"] = ""
+                        st.rerun()
+
+
+# ----------------------------------------------------------------------
+# Page 4: Optional AI Chat (Gemini + ChatGPT + Local Ollama)
+# ----------------------------------------------------------------------
+
+
+def _render_ai_chat(
+    storage: StudyHubStorage,
+    state: dict[str, Any],
+    ui_lang: str,
+    lang_code: str,
+    lang_meta: dict[str, Any],
+    ai_config: AIConfig,
+) -> None:
+    ai_prefs = state["preferences"]["ai"]
+    active_provider = ai_config.provider
+    active_model = ai_config.active_model()
+
+    render_page_header(
+        title=tr(ui_lang, "chat_title"),
+        subtitle=tr(ui_lang, "chat_subtitle"),
+        right_badge=f"{PROVIDER_LABELS[active_provider]} · {active_model}",
+    )
+
+    sw_cols = st.columns([1.3, 1.3, 1.3, 1.1])
+    with sw_cols[0]:
+        if st.button(
+            f"✦ Gemini ({ai_config.gemini_model})",
+            key="chat_sw_gemini",
+            type="primary" if active_provider == "gemini" else "secondary",
+            width="stretch",
+        ):
+            ai_prefs["provider"] = "gemini"
+            storage.save_state(state)
+            st.rerun()
+    with sw_cols[1]:
+        if st.button(
+            f"◈ ChatGPT ({ai_config.openai_model})",
+            key="chat_sw_chatgpt",
+            type="primary" if active_provider == "chatgpt" else "secondary",
+            width="stretch",
+        ):
+            ai_prefs["provider"] = "chatgpt"
+            storage.save_state(state)
+            st.rerun()
+    with sw_cols[2]:
+        if st.button(
+            f"⬡ Local Ollama ({ai_config.ollama_model})",
+            key="chat_sw_ollama",
+            type="primary" if active_provider == "ollama" else "secondary",
+            width="stretch",
+        ):
+            ai_prefs["provider"] = "ollama"
+            storage.save_state(state)
+            st.rerun()
+    with sw_cols[3]:
+        if st.button(tr(ui_lang, "clear_chat_btn"), key="btn_clear_chat", width="stretch"):
+            st.session_state["ai_chat_history"] = []
+            st.rerun()
+
+    persona_map = {
+        "general": (
+            f"You are a concise, clear study and language coach inside Study Hub. "
+            f"Active study language: {lang_meta['name']} ({lang_code}). "
+            "Answer in the language the user writes in, with practical examples."
+        ),
+        "register": (
+            f"You specialize in {lang_meta['name']} vocabulary nuance, CEFR levels (A1-C1), "
+            "register contrasts (daily_spoken vs formal_written vs business_economics), and phrasal verbs. "
+            "Keep explanations crisp and structured."
+        ),
+        "quiz": (
+            f"You are an interactive quiz coach for {lang_meta['name']} and university subjects. "
+            "Ask concise practice questions (cloze or MCQ), give clear feedback, and keep responses compact."
+        ),
+    }
+    persona_key = st.selectbox(
+        tr(ui_lang, "assistant_mode"),
+        options=["general", "register", "quiz"],
+        format_func=lambda k: {
+            "general": (
+                f"Genel Dil & Ders Koçu ({lang_meta['name']})"
+                if ui_lang == "tr"
+                else f"General Language & Study Coach ({lang_meta['name']})"
+            ),
+            "register": (
+                "Register, Nüans & Collocation Uzmanı"
+                if ui_lang == "tr"
+                else "Register, Nuance & Collocation Tutor"
+            ),
+            "quiz": "Mini Quiz & Örnek Cümle Pratiği" if ui_lang == "tr" else "Mini Quiz & Sentence Practice",
+        }[k],
+        key="ai_chat_persona",
+    )
+
+    missing_provider = ai_config.missing_key_provider()
+    if missing_provider:
+        st.info(tr(ui_lang, "chat_missing_key", provider=missing_provider))
+
+    history: list[dict[str, str]] = st.session_state["ai_chat_history"]
+    if not history:
+        st.caption(tr(ui_lang, "chat_empty_hint"))
+
+    for msg in history:
+        role = msg.get("role", "assistant")
+        with st.chat_message(role):
+            st.markdown(msg.get("content", ""))
+            if role == "assistant" and msg.get("meta"):
+                st.caption(msg["meta"])
+
+    user_prompt = st.chat_input(tr(ui_lang, "chat_input_ph"))
+    if user_prompt:
+        history.append({"role": "user", "content": user_prompt})
+        with st.chat_message("user"):
+            st.markdown(user_prompt)
+
+        with st.chat_message("assistant"):
+            with st.spinner("..."):
+                resp = send_chat_message(
+                    config=ai_config,
+                    history=history[:-1],
+                    user_message=user_prompt,
+                    system_prompt=persona_map[persona_key],
+                )
+            st.markdown(resp.content)
+            meta_label = (
+                f"{PROVIDER_LABELS.get(resp.mode, resp.mode)} · {resp.model}"
+                if resp.ok
+                else f"Offline / Info · {resp.notice}"
+            )
+            st.caption(meta_label)
+
+        history.append({"role": "assistant", "content": resp.content, "meta": meta_label})
+        st.rerun()
+
+
+# ----------------------------------------------------------------------
+# Page 5: Strictly Isolated Course Modules
+# ----------------------------------------------------------------------
+
+
+def _render_course_modules(
+    storage: StudyHubStorage,
+    state: dict[str, Any],
+    ui_lang: str,
+    ai_config: AIConfig,
+) -> None:
+    courses = storage.list_courses()
+    render_page_header(
+        title=tr(ui_lang, "courses_title"),
+        subtitle=tr(ui_lang, "courses_subtitle"),
+        right_badge=tr(ui_lang, "courses_badge", n=len(courses)),
+    )
+
+    exp_label = (
+        "Boş Ders Modülü Ekle (Ayrılan: genel_isletme, hukuka_giris, iktisada_giris)"
+        if ui_lang == "tr"
+        else "Add Empty Course Module Shell (Reserved: genel_isletme, hukuka_giris, iktisada_giris)"
+    )
+    with st.expander(exp_label, expanded=(len(courses) == 0)):
+        st.code(
+            'python -m src.scaffold course genel_isletme --title "Genel İşletme" --language tr --term "2026-Fall"\n'
+            'python -m src.scaffold course hukuka_giris --title "Hukuka Giriş" --language tr --term "2026-Fall"\n'
+            'python -m src.scaffold course iktisada_giris --title "İktisada Giriş" --language tr --term "2026-Fall"',
+            language="bash",
+        )
+        with st.form("scaffold_course_form", clear_on_submit=True):
+            fc = st.columns([1.4, 1.6, 0.8, 1.0])
+            with fc[0]:
+                c_slug = st.text_input("Course Slug", placeholder="genel_isletme")
+            with fc[1]:
+                c_title = st.text_input("Course Title", placeholder="Genel İşletme")
+            with fc[2]:
+                c_lang = st.text_input("Language", value="tr")
+            with fc[3]:
+                c_term = st.text_input("Term", placeholder="2026-Fall")
+            create_shell = st.form_submit_button(
+                "Boş Modül Oluştur" if ui_lang == "tr" else "Create Empty Module Shell",
+                width="stretch",
+            )
+            if create_shell:
+                if not c_slug.strip() or not c_title.strip():
+                    st.error("Slug & title required.")
+                else:
+                    res = scaffold_course(BASE_DIR, c_slug, c_title, language=c_lang, term=c_term)
+                    st.success(f"data/courses/{res['course_slug']}/ created.")
+                    st.rerun()
+
+    if not courses:
+        return
+
+    by_slug = {c["slug"]: c for c in courses}
+    active_slug = st.selectbox(
+        "Aktif Ders Modülü" if ui_lang == "tr" else "Active Course Namespace",
+        options=list(by_slug.keys()),
+        format_func=lambda s: f"{by_slug[s]['title']} (courses.{s} · {by_slug[s]['card_count']})",
+    )
+    course = storage.load_course(active_slug)
+    if not course:
+        return
+
+    c_bucket = storage.ensure_namespace(state, "courses", active_slug)
+    c_progress = c_bucket["progress"]
+    c_cards = course["cards"]
+    c_queue_ids = storage.get_review_queue_ids(
+        state, "courses", active_slug, valid_card_ids={c["id"] for c in c_cards}
+    )
+    c_good = sum(1 for c in c_cards if (c_progress.get(c["id"]) or {}).get("rating") == "good")
+
+    render_kpi_strip(
+        [
+            ("Ders Kartları" if ui_lang == "tr" else "Course Cards", str(len(c_cards)), f"courses.{active_slug}"),
+            (tr(ui_lang, "kpi_mastered"), str(c_good), "isolated"),
+            (tr(ui_lang, "kpi_queue"), str(len(c_queue_ids)), tr(ui_lang, "kpi_queue_sub")),
+            ("Dil" if ui_lang == "tr" else "Language", course["language"].upper(), course["term"] or "Active"),
+        ]
+    )
+
+    tab_study, tab_notes, tab_import = st.tabs(
+        [
+            "Kartlar & Tekrar Kuyruğu" if ui_lang == "tr" else "Flashcards & Review Queue",
+            "Ders Notları (notes.md)" if ui_lang == "tr" else "Course Notes (notes.md)",
+            "Ders Kartı İçe Aktar" if ui_lang == "tr" else "Import Course Cards",
+        ]
+    )
+
+    with tab_study:
+        if not c_cards:
+            st.info("0 cards.")
+        else:
+            q_cols = st.columns([1.8, 1.4, 1.8])
+            with q_cols[0]:
+                queue_only = st.toggle(
+                    f"Sadece Yanlış/Zor Kuyruğu ({len(c_queue_ids)})"
+                    if ui_lang == "tr"
+                    else f"Wrong-Answer Queue Only ({len(c_queue_ids)})",
+                    key="course_queue_only",
+                )
+            with q_cols[2]:
+                st.download_button(
+                    tr(ui_lang, "quizlet_tsv_btn"),
+                    data=export_course_to_quizlet_tsv(c_cards, include_explanation=True),
+                    file_name=f"{active_slug}_quizlet.tsv",
+                    mime="text/tab-separated-values",
+                    width="stretch",
+                )
+
+            c_by_id = {c["id"]: c for c in c_cards}
+            active_cards = [c_by_id[cid] for cid in c_queue_ids if cid in c_by_id] if queue_only else c_cards
+            if not active_cards:
+                st.success(tr(ui_lang, "queue_clear_msg"))
+            else:
+                c_idx = int(st.session_state.get("course_card_index", 0)) % len(active_cards)
+                st.session_state["course_card_index"] = c_idx
+                c_card = active_cards[c_idx]
+                c_flipped = bool(st.session_state.get("course_card_flipped", False))
+
+                render_course_flashcard(
+                    card=c_card,
+                    flipped=c_flipped,
+                    position=c_idx + 1,
+                    total=len(active_cards),
+                    progress_record=c_progress.get(c_card["id"]),
+                    course_title=course["title"],
+                    ui_lang=ui_lang,
+                )
+
+                cn_cols = st.columns([1.2, 2.2, 1.2])
+                with cn_cols[0]:
+                    if st.button(tr(ui_lang, "prev_btn"), key="c_prev", width="stretch"):
+                        st.session_state["course_card_index"] = (c_idx - 1) % len(active_cards)
+                        st.session_state["course_card_flipped"] = False
+                        st.rerun()
+                with cn_cols[1]:
+                    if st.button(tr(ui_lang, "flip_hide") if c_flipped else tr(ui_lang, "flip_show"), key="c_flip", type="primary", width="stretch"):
+                        st.session_state["course_card_flipped"] = not c_flipped
+                        st.rerun()
+                with cn_cols[2]:
+                    if st.button(tr(ui_lang, "next_btn"), key="c_next", width="stretch"):
+                        st.session_state["course_card_index"] = (c_idx + 1) % len(active_cards)
+                        st.session_state["course_card_flipped"] = False
+                        st.rerun()
+
+                cr_cols = st.columns(3)
+                with cr_cols[0]:
+                    if st.button(tr(ui_lang, "rate_again"), key="c_again", width="stretch"):
+                        storage.record_rating(state, "courses", active_slug, c_card["id"], "again")
+                        st.session_state["course_card_index"] = (c_idx + 1) % len(active_cards)
+                        st.session_state["course_card_flipped"] = False
+                        st.rerun()
+                with cr_cols[1]:
+                    if st.button(tr(ui_lang, "rate_hard"), key="c_hard", width="stretch"):
+                        storage.record_rating(state, "courses", active_slug, c_card["id"], "hard")
+                        st.session_state["course_card_index"] = (c_idx + 1) % len(active_cards)
+                        st.session_state["course_card_flipped"] = False
+                        st.rerun()
+                with cr_cols[2]:
+                    if st.button(tr(ui_lang, "rate_good"), key="c_good", width="stretch"):
+                        storage.record_rating(state, "courses", active_slug, c_card["id"], "good")
+                        if not queue_only:
+                            st.session_state["course_card_index"] = (c_idx + 1) % len(active_cards)
+                        st.session_state["course_card_flipped"] = False
+                        st.rerun()
+
+                mount_flashcard_interactions()
+
+                with st.expander(tr(ui_lang, "ai_card_helper_exp"), expanded=False):
+                    ca_cols = st.columns(2)
+                    c_cache_key = f"course:{active_slug}:{c_card['id']}"
+                    with ca_cols[0]:
+                        if st.button("Kavramı Açıkla" if ui_lang == "tr" else "Explain Concept", key=f"c_ai_exp_{c_card['id']}", width="stretch"):
+                            st.session_state["course_ai_output"][c_cache_key] = explain_or_practice_course_card(
+                                ai_config, course["title"], c_card, mode_kind="explain"
+                            )
+                    with ca_cols[1]:
+                        if st.button("Sınav MCQ Üret" if ui_lang == "tr" else "Generate Exam MCQs", key=f"c_ai_mcq_{c_card['id']}", width="stretch"):
+                            st.session_state["course_ai_output"][c_cache_key] = explain_or_practice_course_card(
+                                ai_config, course["title"], c_card, mode_kind="mcq"
+                            )
+                    c_ai_res = st.session_state["course_ai_output"].get(c_cache_key)
+                    if c_ai_res is not None:
+                        if c_ai_res.notice:
+                            st.caption(f"Mode: `{c_ai_res.mode}` · {c_ai_res.notice}")
+                        if c_ai_res.content:
+                            st.markdown(c_ai_res.content)
+
+    with tab_notes:
+        edited_notes = st.text_area(f"data/courses/{active_slug}/notes.md", value=course["notes"], height=300)
+        if st.button("Notları Kaydet" if ui_lang == "tr" else "Save Course Notes", type="primary"):
+            storage.save_course_notes(active_slug, edited_notes)
+            st.success("Saved.")
+
+    with tab_import:
+        c_fmt = st.radio("Format", options=["CSV", "JSON"], horizontal=True, key="course_imp_fmt")
+        c_raw = st.text_area(f"Course {c_fmt}", height=160)
+        if st.button("Onayla ve Birleştir" if ui_lang == "tr" else "Confirm & Merge", type="primary"):
+            parsed = parse_course_csv(c_raw, active_slug) if c_fmt == "CSV" else parse_course_json(c_raw, active_slug)
+            if parsed.errors:
+                for err in parsed.errors:
+                    st.warning(err)
+            if parsed.rows:
+                report = storage.merge_course_cards(active_slug, parsed.rows)
+                st.success(f"+{report.added} added, {report.skipped_duplicates} skipped.")
+                st.rerun()
+
+
+# ----------------------------------------------------------------------
+# Application Entrypoint
+# ----------------------------------------------------------------------
+
+
+def main() -> None:
+    st.set_page_config(
+        page_title="Study Hub",
+        page_icon="◈",
+        layout="wide",
+        initial_sidebar_state="expanded",
+    )
+    _init_session_defaults()
+
+    storage = StudyHubStorage(BASE_DIR)
+    languages = storage.load_languages()
+    default_lang = "en" if "en" in languages else next(iter(languages.keys()))
+    state = storage.load_state(default_language=default_lang)
+
+    active_lang = state["preferences"].get("active_language", default_lang)
+    if active_lang not in languages:
+        active_lang = default_lang
+        state["preferences"]["active_language"] = active_lang
+        storage.save_state(state)
+
+    apply_theme(state["preferences"].get("theme", "dark"))
+
+    mtime_sig = _vocab_mtime_signature(storage, active_lang)
+    entries = _load_vocab_cached(str(BASE_DIR), active_lang, mtime_sig)
+    review_queue_ids = storage.get_review_queue_ids(
+        state, "vocab", active_lang, valid_card_ids={e["id"] for e in entries}
+    )
+
+    ui_lang, active_lang, ai_config = _render_sidebar(
+        storage=storage,
+        state=state,
+        languages=languages,
+        active_lang=active_lang,
+        review_queue_count=len(review_queue_ids),
+    )
+    lang_meta = languages[active_lang]
+    page = st.session_state["nav_page"]
+
+    if page == "study":
+        _render_study_workspace(storage, state, ui_lang, active_lang, lang_meta, entries, ai_config)
+    elif page == "library":
+        _render_library_and_decks(storage, state, ui_lang, active_lang, lang_meta, entries, ai_config)
+    elif page == "import_ai":
+        _render_import_and_ai_studio(storage, state, ui_lang, active_lang, lang_meta, entries, ai_config)
+    elif page == "ai_chat":
+        _render_ai_chat(storage, state, ui_lang, active_lang, lang_meta, ai_config)
+    elif page == "courses":
+        _render_course_modules(storage, state, ui_lang, ai_config)
+
+
+if __name__ == "__main__":
+    main()

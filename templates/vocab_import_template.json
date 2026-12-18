@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "language": "en",
+  "source": "Custom Bulk Import",
+  "entries": [
+    {
+      "term": "pragmatic",
+      "level": "C1",
+      "group": "formal_written",
+      "pos": "adjective",
+      "meaning": "dealing with problems in a practical and realistic way rather than theoretically",
+      "example": "The committee took a pragmatic approach to phasing in the new regulation.",
+      "notes": "Contrast with 'idealistic' or 'dogmatic'.",
+      "source_list": "oxford_5000",
+      "tags": ["reasoning", "policy"]
+    }
+  ]
+}

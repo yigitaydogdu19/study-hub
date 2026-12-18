@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "course_slug": "example_course",
+  "title": "Example Course Title",
+  "language": "tr",
+  "term": "2026-Fall",
+  "description": "Isolated university course flashcard module.",
+  "cards": [
+    {
+      "id": "course:example_course:001",
+      "topic": "Unit 1",
+      "prompt": "Question or concept prompt",
+      "answer": "Concise core answer",
+      "explanation": "Additional context, citations, or memory cues.",
+      "tags": ["unit-1"],
+      "difficulty": "core"
+    }
+  ]
+}
