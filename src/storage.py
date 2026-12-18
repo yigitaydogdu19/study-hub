@@ -9,7 +9,7 @@ import shutil
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from src.schemas import (
     CEFR_LEVELS,
@@ -75,7 +75,12 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 class StudyHubStorage:
     """File-backed storage manager with strict vocab/course namespace separation."""
 
-    def __init__(self, base_dir: Path | str) -> None:
+    def __init__(
+        self,
+        base_dir: Path | str,
+        save_hook: Callable[[dict[str, Any]], None] | None = None,
+        persist_local: bool = True,
+    ) -> None:
         self.base_dir = Path(base_dir).resolve()
         self.data_dir = self.base_dir / "data"
         self.vocab_dir = self.data_dir / "vocab"
@@ -83,6 +88,8 @@ class StudyHubStorage:
         self.courses_dir = self.data_dir / "courses"
         self.languages_file = self.data_dir / "languages.json"
         self.state_file = self.progress_dir / "state.json"
+        self.save_hook = save_hook
+        self.persist_local = persist_local
 
     # ------------------------------------------------------------------
     # Languages Registry & Discovery
@@ -433,7 +440,7 @@ class StudyHubStorage:
         return state, changed, bumped_version
 
     def save_state(self, state: dict[str, Any]) -> None:
-        """Atomically persist `state.json` (never writing secret API keys)."""
+        """Atomically persist `state.json` locally and/or sync via cloud hook (never writing secret API keys)."""
         clean = copy.deepcopy(state)
         clean["schema_version"] = STATE_SCHEMA_VERSION
         clean["updated_at"] = utc_now_iso()
@@ -441,7 +448,10 @@ class StudyHubStorage:
         if isinstance(ai_prefs, dict):
             for secret_key in ("external_api_key", "gemini_api_key", "openai_api_key"):
                 ai_prefs.pop(secret_key, None)
-        _atomic_write_json(self.state_file, clean)
+        if self.persist_local:
+            _atomic_write_json(self.state_file, clean)
+        if callable(self.save_hook):
+            self.save_hook(clean)
 
     def ensure_namespace(self, state: dict[str, Any], namespace_kind: str, namespace_key: str) -> dict[str, Any]:
         """Return (and initialize if missing) a strictly isolated namespace bucket."""

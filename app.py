@@ -49,6 +49,11 @@ from src.schemas import (
     VOCAB_GROUPS,
 )
 from src.storage import StudyHubStorage
+from src.supabase_sync import (
+    SupabaseConfig,
+    SupabaseSyncClient,
+    supabase_row_to_state,
+)
 from src.ui.components import (
     mount_flashcard_interactions,
     render_course_flashcard,
@@ -112,6 +117,9 @@ def _init_session_defaults() -> None:
         "course_card_flipped": False,
         "course_queue_only": False,
         "course_ai_output": {},
+        "supabase_session": None,
+        "cloud_state": None,
+        "supabase_sync_status": "",
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -211,6 +219,8 @@ def _render_sidebar(
     languages: dict[str, dict[str, Any]],
     active_lang: str,
     review_queue_count: int,
+    sb_client: SupabaseSyncClient,
+    default_lang: str,
 ) -> tuple[str, str, AIConfig]:
     prefs = state["preferences"]
     ai_prefs = prefs["ai"]
@@ -462,6 +472,79 @@ def _render_sidebar(
                     st.caption(f"● {health.message}")
             else:
                 st.caption(tr(ui_lang, "active_provider_caption", label=PROVIDER_LABELS[provider_choice]))
+
+        # Optional Supabase Account & Cloud Sync (`public.user_progress` with RLS)
+        with st.expander(tr(ui_lang, "cloud_expander"), expanded=False):
+            sb_session = st.session_state.get("supabase_session")
+            if not sb_client.config.configured:
+                st.caption(tr(ui_lang, "cloud_not_configured"))
+            elif sb_session is not None:
+                st.markdown(tr(ui_lang, "cloud_signed_in_as", email=sb_session.email))
+                sync_status = st.session_state.get("supabase_sync_status")
+                if sync_status:
+                    st.caption(f"● {sync_status}")
+                sb_cols = st.columns(2)
+                with sb_cols[0]:
+                    if st.button(tr(ui_lang, "cloud_sync_now"), key="btn_sb_sync_now", width="stretch"):
+                        res = sb_client.save_user_progress(sb_session, state)
+                        if res.session:
+                            st.session_state["supabase_session"] = res.session
+                        st.session_state["supabase_sync_status"] = res.message
+                        if res.ok:
+                            st.success(res.message)
+                        else:
+                            st.warning(res.message)
+                with sb_cols[1]:
+                    if st.button(tr(ui_lang, "cloud_sign_out"), key="btn_sb_sign_out", width="stretch"):
+                        sb_client.sign_out(sb_session)
+                        st.session_state["supabase_session"] = None
+                        st.session_state["cloud_state"] = None
+                        st.session_state["supabase_sync_status"] = ""
+                        st.rerun()
+            else:
+                st.caption(tr(ui_lang, "cloud_guest_hint"))
+                t_in, t_up = st.tabs([tr(ui_lang, "cloud_tab_login"), tr(ui_lang, "cloud_tab_signup")])
+                with t_in:
+                    with st.form("sb_login_form"):
+                        in_email = st.text_input(tr(ui_lang, "cloud_email"), key="sb_in_email", placeholder="ornek@email.com")
+                        in_pass = st.text_input(tr(ui_lang, "cloud_password"), type="password", key="sb_in_pass")
+                        if st.form_submit_button(tr(ui_lang, "cloud_login_btn"), width="stretch"):
+                            auth_res = sb_client.sign_in(in_email, in_pass)
+                            if auth_res.ok and auth_res.session:
+                                st.session_state["supabase_session"] = auth_res.session
+                                load_res = sb_client.load_user_progress(auth_res.session)
+                                if load_res.session:
+                                    st.session_state["supabase_session"] = load_res.session
+                                if load_res.ok and load_res.data:
+                                    hydrated = supabase_row_to_state(load_res.data, fallback_state=state)
+                                    migrated, _, _ = storage.migrate_state(hydrated, default_language=default_lang)
+                                    st.session_state["cloud_state"] = migrated
+                                    st.session_state["supabase_sync_status"] = load_res.message
+                                else:
+                                    st.session_state["cloud_state"] = state
+                                    save_res = sb_client.save_user_progress(
+                                        st.session_state["supabase_session"], state
+                                    )
+                                    st.session_state["supabase_sync_status"] = save_res.message
+                                st.rerun()
+                            else:
+                                st.error(auth_res.message)
+                with t_up:
+                    with st.form("sb_signup_form"):
+                        up_email = st.text_input(tr(ui_lang, "cloud_email"), key="sb_up_email", placeholder="ornek@email.com")
+                        up_pass = st.text_input(tr(ui_lang, "cloud_password"), type="password", key="sb_up_pass")
+                        if st.form_submit_button(tr(ui_lang, "cloud_signup_btn"), width="stretch"):
+                            reg_res = sb_client.sign_up(up_email, up_pass)
+                            if reg_res.ok and reg_res.session:
+                                st.session_state["supabase_session"] = reg_res.session
+                                st.session_state["cloud_state"] = state
+                                save_res = sb_client.save_user_progress(reg_res.session, state)
+                                st.session_state["supabase_sync_status"] = save_res.message
+                                st.rerun()
+                            elif reg_res.ok and reg_res.needs_email_confirmation:
+                                st.info(reg_res.message)
+                            else:
+                                st.error(reg_res.message)
 
     def _safe_secret(name: str) -> str:
         try:
@@ -1939,10 +2022,41 @@ def main() -> None:
     )
     _init_session_defaults()
 
-    storage = StudyHubStorage(BASE_DIR)
-    languages = storage.load_languages()
+    def _safe_app_secret(name: str) -> str:
+        try:
+            return str(st.secrets.get(name, "") or "")
+        except Exception:
+            return ""
+
+    sb_config = SupabaseConfig.from_env_or_secrets(secret_getter=_safe_app_secret)
+    sb_client = SupabaseSyncClient(sb_config)
+    sb_session = st.session_state.get("supabase_session")
+
+    base_reader = StudyHubStorage(BASE_DIR)
+    languages = base_reader.load_languages()
     default_lang = "en" if "en" in languages else next(iter(languages.keys()))
-    state = storage.load_state(default_language=default_lang)
+
+    if sb_session is not None and sb_config.configured:
+        def _cloud_save_hook(clean_state: dict[str, Any]) -> None:
+            st.session_state["cloud_state"] = clean_state
+            active_sess = st.session_state.get("supabase_session")
+            if active_sess is None:
+                return
+            sync_res = sb_client.save_user_progress(active_sess, clean_state)
+            if sync_res.session:
+                st.session_state["supabase_session"] = sync_res.session
+            st.session_state["supabase_sync_status"] = sync_res.message
+
+        storage = StudyHubStorage(BASE_DIR, save_hook=_cloud_save_hook, persist_local=False)
+        raw_cloud = st.session_state.get("cloud_state")
+        if not isinstance(raw_cloud, dict):
+            raw_cloud = base_reader.load_state(default_language=default_lang)
+            st.session_state["cloud_state"] = raw_cloud
+        state, _, _ = storage.migrate_state(raw_cloud, default_language=default_lang)
+        st.session_state["cloud_state"] = state
+    else:
+        storage = base_reader
+        state = storage.load_state(default_language=default_lang)
 
     active_lang = state["preferences"].get("active_language", default_lang)
     if active_lang not in languages:
@@ -1964,6 +2078,8 @@ def main() -> None:
         languages=languages,
         active_lang=active_lang,
         review_queue_count=len(review_queue_ids),
+        sb_client=sb_client,
+        default_lang=default_lang,
     )
     lang_meta = languages[active_lang]
     page = st.session_state["nav_page"]

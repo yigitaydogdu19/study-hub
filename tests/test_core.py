@@ -23,6 +23,13 @@ from src.importer import (
 )
 from src.scaffold import scaffold_course, scaffold_language
 from src.storage import StudyHubStorage
+from src.supabase_sync import (
+    SupabaseConfig,
+    SupabaseSession,
+    SupabaseSyncClient,
+    state_to_supabase_payload,
+    supabase_row_to_state,
+)
 
 
 class TestStudyHubCore(unittest.TestCase):
@@ -232,6 +239,49 @@ class TestStudyHubCore(unittest.TestCase):
         res_ol = send_chat_message(ollama_cfg, history=[], user_message="Hello")
         self.assertFalse(res_ol.ok)
         self.assertIn("Ollama", res_ol.content)
+
+    def test_supabase_payload_roundtrip_and_cloud_isolation(self) -> None:
+        state = self.storage.load_state("en")
+        state["preferences"]["ai"]["gemini_api_key"] = "secret-must-not-sync"
+        deck = self.storage.create_deck(
+            state, "vocab", "en", "Cloud Deck", "Synced deck", ["en:allocate:verb"]
+        )
+        self.storage.record_rating(state, "vocab", "en", "en:allocate:verb", "again")
+
+        progress_data, custom_decks = state_to_supabase_payload(state)
+        self.assertIsInstance(custom_decks, list)
+        self.assertEqual(len(custom_decks), 1)
+        self.assertEqual(custom_decks[0]["id"], deck["id"])
+        self.assertEqual(custom_decks[0]["namespace_kind"], "vocab")
+        self.assertEqual(custom_decks[0]["namespace_key"], "en")
+        self.assertNotIn("gemini_api_key", progress_data["preferences"]["ai"])
+
+        rehydrated = supabase_row_to_state(
+            {"progress_data": progress_data, "custom_decks": custom_decks},
+            fallback_state=self.storage.load_state("en"),
+        )
+        en_bucket = rehydrated["namespaces"]["vocab"]["en"]
+        self.assertIn(deck["id"], en_bucket["decks"])
+        self.assertEqual(en_bucket["progress"]["en:allocate:verb"]["rating"], "again")
+        self.assertIn("en:allocate:verb", en_bucket["review_queue"])
+
+        # Cloud-only storage must call save_hook without mutating local state.json
+        saved_snapshots: list[dict] = []
+        cloud_storage = StudyHubStorage(
+            self.root, save_hook=lambda s: saved_snapshots.append(s), persist_local=False
+        )
+        before_local = (self.root / "data" / "progress" / "state.json").read_text(encoding="utf-8")
+        cloud_storage.record_rating(rehydrated, "vocab", "en", "en:figure-out:phrasal-verb", "good")
+        after_local = (self.root / "data" / "progress" / "state.json").read_text(encoding="utf-8")
+        self.assertEqual(before_local, after_local)
+        self.assertEqual(len(saved_snapshots), 1)
+
+        # Unconfigured Supabase client fails gracefully without throwing
+        unconf_client = SupabaseSyncClient(SupabaseConfig())
+        self.assertFalse(unconf_client.sign_in("a@b.com", "pw").ok)
+        self.assertFalse(
+            unconf_client.load_user_progress(SupabaseSession("uid", "a@b.com", "tok")).ok
+        )
 
 
 if __name__ == "__main__":
