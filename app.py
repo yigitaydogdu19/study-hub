@@ -2026,7 +2026,8 @@ def _render_auth_gate(
         "padding-left:1rem!important;"
         "padding-right:1rem!important;"
         "}"
-        '[data-testid="stVerticalBlockBorderWrapper"]{'
+        '[data-testid="stVerticalBlockBorderWrapper"],'
+        ".st-key-auth_gate_card{"
         "background:var(--sh-surface)!important;"
         "border:1px solid var(--sh-border-strong)!important;"
         "border-radius:14px!important;"
@@ -2036,7 +2037,7 @@ def _render_auth_gate(
         "</style>"
     )
 
-    with st.container(border=True):
+    with st.container(border=True, key="auth_gate_card"):
         st.html(
             '<div class="sh-auth-header">'
             '<h1 class="sh-auth-title">◈ Study Hub</h1>'
