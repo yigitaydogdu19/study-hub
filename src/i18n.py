@@ -218,7 +218,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "cloud_password": "Şifre",
         "cloud_login_btn": "Giriş Yap",
         "cloud_signup_btn": "Kayıt Ol",
-        "cloud_guest_hint": "İsterseniz misafir olarak çevrimdışı çalışabilir, verilerinizi bulutta saklamak için giriş yapabilirsiniz.",
+        "cloud_guest_hint": "Bulut kaydı için giriş yapın.",
         "cloud_not_configured": "Bulut senkronizasyonu için Secrets içine `SUPABASE_URL` ve `SUPABASE_KEY` ekleyin (şu an yerel mod aktif).",
     },
     "en": {
@@ -397,7 +397,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "cloud_password": "Password",
         "cloud_login_btn": "Sign In",
         "cloud_signup_btn": "Sign Up",
-        "cloud_guest_hint": "Study offline as a guest, or sign in to sync progress & custom decks to the cloud.",
+        "cloud_guest_hint": "Sign in to sync to the cloud.",
         "cloud_not_configured": "Add `SUPABASE_URL` and `SUPABASE_KEY` in Secrets to enable cloud sync (offline local mode active).",
     },
 }

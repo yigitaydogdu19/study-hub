@@ -152,6 +152,44 @@ def supabase_row_to_state(
 # ------------------------------------------------------------------
 
 
+def localize_auth_error(raw_message: str, ui_lang: str = "tr") -> str:
+    """Translate common Supabase GoTrue auth errors into clear Turkish or English messages."""
+    msg = (raw_message or "").strip()
+    low = msg.lower()
+    if ui_lang == "en":
+        if "email not confirmed" in low:
+            return "Email not confirmed. Please check your inbox and click the verification link."
+        if "invalid login credentials" in low or "invalid_credentials" in low:
+            return "Invalid email or password."
+        if "already registered" in low or "already been registered" in low:
+            return "This email is already registered. Try signing in instead."
+        if "password should be at least" in low or "weak_password" in low:
+            return "Password must be at least 6 characters long."
+        if "unable to validate email" in low or "invalid email" in low or "invalid format" in low:
+            return "Please enter a valid email address."
+        if "rate limit" in low or "too many requests" in low:
+            return "Too many attempts. Please try again in a few minutes."
+        return msg or "Authentication error."
+
+    if "email not confirmed" in low:
+        return "E-posta onaylanmamış, gelen kutunuzu kontrol edin."
+    if "invalid login credentials" in low or "invalid_credentials" in low:
+        return "E-posta veya şifre hatalı."
+    if "already registered" in low or "already been registered" in low:
+        return "Bu e-posta zaten kayıtlı. 'Giriş Yap' ile devam edebilirsiniz."
+    if "password should be at least" in low or "weak_password" in low:
+        return "Şifre en az 6 karakter olmalıdır."
+    if "unable to validate email" in low or "invalid email" in low or "invalid format" in low:
+        return "Geçerli bir e-posta adresi girin."
+    if "rate limit" in low or "too many requests" in low:
+        return "Çok fazla deneme yapıldı. Lütfen birkaç dakika sonra tekrar deneyin."
+    if "signup is disabled" in low or "signups not allowed" in low:
+        return "Yeni kayıtlar şu an devre dışı."
+    if "user not found" in low:
+        return "Bu e-posta ile kayıtlı hesap bulunamadı."
+    return msg or "Kimlik doğrulama hatası."
+
+
 class SupabaseSyncClient:
     """Non-throwing REST client for Supabase Auth and `public.user_progress`."""
 
@@ -182,13 +220,19 @@ class SupabaseSyncClient:
             pass
         return f"HTTP {resp.status_code}"
 
-    def sign_up(self, email: str, password: str) -> SyncResult:
+    def sign_up(self, email: str, password: str, ui_lang: str = "tr") -> SyncResult:
         """Create a new Supabase auth user."""
         if not self.config.configured:
-            return SyncResult(ok=False, message="Supabase yapılandırılmamış.")
+            return SyncResult(
+                ok=False,
+                message="Supabase yapılandırılmamış." if ui_lang == "tr" else "Supabase is not configured.",
+            )
         clean_email = (email or "").strip()
         if not clean_email or not password:
-            return SyncResult(ok=False, message="E-posta ve şifre gereklidir.")
+            return SyncResult(
+                ok=False,
+                message="E-posta ve şifre gereklidir." if ui_lang == "tr" else "Email and password are required.",
+            )
         try:
             resp = requests.post(
                 f"{self.config.url}/auth/v1/signup",
@@ -197,7 +241,7 @@ class SupabaseSyncClient:
                 timeout=self.config.timeout_seconds,
             )
             if not resp.ok:
-                return SyncResult(ok=False, message=self._extract_error(resp))
+                return SyncResult(ok=False, message=localize_auth_error(self._extract_error(resp), ui_lang=ui_lang))
             data = resp.json()
             access_token = str(data.get("access_token") or "")
             refresh_token = str(data.get("refresh_token") or "")
@@ -208,7 +252,7 @@ class SupabaseSyncClient:
             if access_token and user_id:
                 return SyncResult(
                     ok=True,
-                    message="Hesap oluşturuldu ve giriş yapıldı.",
+                    message="Kayıt başarılı ve giriş yapıldı!" if ui_lang == "tr" else "Account created and signed in!",
                     session=SupabaseSession(
                         user_id=user_id,
                         email=user_email,
@@ -219,18 +263,35 @@ class SupabaseSyncClient:
             return SyncResult(
                 ok=True,
                 needs_email_confirmation=True,
-                message="Kayıt alındı. E-posta kutunuzdaki doğrulama linkine tıkladıktan sonra giriş yapabilirsiniz.",
+                message=(
+                    "Kayıt başarılı! Giriş yapmadan önce e-postanıza gelen onay linkine tıklayın."
+                    if ui_lang == "tr"
+                    else "Sign up successful! Click the confirmation link sent to your email before signing in."
+                ),
             )
         except (requests.RequestException, ValueError, OSError):
-            return SyncResult(ok=False, message="Supabase sunucusuna erişilemiyor (çevrimdışı mod).")
+            return SyncResult(
+                ok=False,
+                message=(
+                    "Supabase sunucusuna erişilemiyor (çevrimdışı mod)."
+                    if ui_lang == "tr"
+                    else "Supabase is unreachable (offline mode)."
+                ),
+            )
 
-    def sign_in(self, email: str, password: str) -> SyncResult:
+    def sign_in(self, email: str, password: str, ui_lang: str = "tr") -> SyncResult:
         """Authenticate an existing Supabase user with email and password."""
         if not self.config.configured:
-            return SyncResult(ok=False, message="Supabase yapılandırılmamış.")
+            return SyncResult(
+                ok=False,
+                message="Supabase yapılandırılmamış." if ui_lang == "tr" else "Supabase is not configured.",
+            )
         clean_email = (email or "").strip()
         if not clean_email or not password:
-            return SyncResult(ok=False, message="E-posta ve şifre gereklidir.")
+            return SyncResult(
+                ok=False,
+                message="E-posta ve şifre gereklidir." if ui_lang == "tr" else "Email and password are required.",
+            )
         try:
             resp = requests.post(
                 f"{self.config.url}/auth/v1/token",
@@ -240,7 +301,7 @@ class SupabaseSyncClient:
                 timeout=self.config.timeout_seconds,
             )
             if not resp.ok:
-                return SyncResult(ok=False, message=self._extract_error(resp))
+                return SyncResult(ok=False, message=localize_auth_error(self._extract_error(resp), ui_lang=ui_lang))
             data = resp.json()
             access_token = str(data.get("access_token") or "")
             refresh_token = str(data.get("refresh_token") or "")
@@ -248,10 +309,13 @@ class SupabaseSyncClient:
             user_id = str(user.get("id") or "")
             user_email = str(user.get("email") or clean_email)
             if not access_token or not user_id:
-                return SyncResult(ok=False, message="Oturum belirteci alınamadı.")
+                return SyncResult(
+                    ok=False,
+                    message="Oturum belirteci alınamadı." if ui_lang == "tr" else "Could not retrieve session token.",
+                )
             return SyncResult(
                 ok=True,
-                message="Giriş başarılı.",
+                message="Giriş başarılı." if ui_lang == "tr" else "Signed in.",
                 session=SupabaseSession(
                     user_id=user_id,
                     email=user_email,
@@ -260,7 +324,14 @@ class SupabaseSyncClient:
                 ),
             )
         except (requests.RequestException, ValueError, OSError):
-            return SyncResult(ok=False, message="Supabase sunucusuna erişilemiyor (çevrimdışı mod).")
+            return SyncResult(
+                ok=False,
+                message=(
+                    "Supabase sunucusuna erişilemiyor (çevrimdışı mod)."
+                    if ui_lang == "tr"
+                    else "Supabase is unreachable (offline mode)."
+                ),
+            )
 
     def refresh_session(self, session: SupabaseSession) -> SyncResult:
         """Refresh an expired JWT access token using the refresh token."""

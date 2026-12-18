@@ -27,6 +27,7 @@ from src.supabase_sync import (
     SupabaseConfig,
     SupabaseSession,
     SupabaseSyncClient,
+    localize_auth_error,
     state_to_supabase_payload,
     supabase_row_to_state,
 )
@@ -282,6 +283,12 @@ class TestStudyHubCore(unittest.TestCase):
         self.assertFalse(
             unconf_client.load_user_progress(SupabaseSession("uid", "a@b.com", "tok")).ok
         )
+
+        # Turkish localization of Supabase GoTrue auth errors
+        self.assertIn("onaylanmamış", localize_auth_error("Email not confirmed", ui_lang="tr"))
+        self.assertIn("hatalı", localize_auth_error("Invalid login credentials", ui_lang="tr"))
+        self.assertIn("zaten kayıtlı", localize_auth_error("User already registered", ui_lang="tr"))
+        self.assertIn("6 karakter", localize_auth_error("Password should be at least 6 characters", ui_lang="tr"))
 
 
 if __name__ == "__main__":

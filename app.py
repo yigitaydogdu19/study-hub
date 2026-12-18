@@ -572,7 +572,7 @@ def _render_sidebar(
                             st.session_state["sb_auth_mode"] = "signup"
                             st.rerun()
                 if auth_mode == "login":
-                    with st.form("sb_login_form"):
+                    with st.form("sb_login_form", border=False):
                         in_email = st.text_input(
                             tr(ui_lang, "cloud_email"),
                             key="sb_in_email",
@@ -585,7 +585,7 @@ def _render_sidebar(
                             placeholder="••••••••",
                         )
                         if st.form_submit_button(tr(ui_lang, "cloud_login_btn"), width="stretch"):
-                            auth_res = sb_client.sign_in(in_email, in_pass)
+                            auth_res = sb_client.sign_in(in_email, in_pass, ui_lang=ui_lang)
                             if auth_res.ok and auth_res.session:
                                 st.session_state["supabase_session"] = auth_res.session
                                 load_res = sb_client.load_user_progress(auth_res.session)
@@ -606,7 +606,7 @@ def _render_sidebar(
                             else:
                                 st.error(auth_res.message)
                 else:
-                    with st.form("sb_signup_form"):
+                    with st.form("sb_signup_form", border=False):
                         up_email = st.text_input(
                             tr(ui_lang, "cloud_email"),
                             key="sb_up_email",
@@ -619,7 +619,7 @@ def _render_sidebar(
                             placeholder="••••••••",
                         )
                         if st.form_submit_button(tr(ui_lang, "cloud_signup_btn"), width="stretch"):
-                            reg_res = sb_client.sign_up(up_email, up_pass)
+                            reg_res = sb_client.sign_up(up_email, up_pass, ui_lang=ui_lang)
                             if reg_res.ok and reg_res.session:
                                 st.session_state["supabase_session"] = reg_res.session
                                 st.session_state["cloud_state"] = state
@@ -627,7 +627,7 @@ def _render_sidebar(
                                 st.session_state["supabase_sync_status"] = save_res.message
                                 st.rerun()
                             elif reg_res.ok and reg_res.needs_email_confirmation:
-                                st.info(reg_res.message)
+                                st.success(reg_res.message)
                             else:
                                 st.error(reg_res.message)
 

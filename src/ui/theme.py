@@ -965,15 +965,19 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         color: var(--sh-input-text) !important;
       }}
       [data-testid="stSidebar"] [data-testid="stExpander"] summary {{
-        padding: 0.48rem 0.72rem !important;
+        padding: 0.45rem 0.65rem !important;
       }}
       [data-testid="stSidebar"] [data-testid="stExpanderDetails"] {{
-        padding: 0.55rem 0.55rem !important;
+        padding: 0.45rem 0.5rem !important;
+      }}
+      [data-testid="stSidebar"] [data-testid="stExpanderDetails"] [data-testid="stVerticalBlock"] {{
+        gap: 0.3rem !important;
       }}
       [data-testid="stSidebar"] [data-testid="stForm"] {{
-        padding: 0.5rem !important;
-        border: 1px solid var(--sh-border) !important;
-        border-radius: 8px !important;
+        padding: 0 !important;
+        border: none !important;
+        background: transparent !important;
+        box-shadow: none !important;
       }}
       [data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] {{
         gap: 0.26rem !important;
