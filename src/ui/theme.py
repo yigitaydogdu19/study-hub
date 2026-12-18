@@ -478,6 +478,13 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         color: var(--sh-muted);
         margin: 0.28rem 0 0 0;
       }}
+      .sh-col-spacer {{
+        height: 1.48rem;
+        line-height: 1.48rem;
+        margin: 0;
+        padding: 0;
+        user-select: none;
+      }}
 
       /* ================================================================
          ALL BUTTONS (Main + Sidebar + Tooltip-Wrapped + Download + Form)
@@ -1050,6 +1057,9 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         }}
         [data-testid="stMain"] [data-testid="stVerticalBlock"] {{
           gap: 0.42rem !important;
+        }}
+        .sh-col-spacer {{
+          display: none !important;
         }}
         .sh-page-header {{
           flex-direction: column;

@@ -669,8 +669,14 @@ def _render_study_workspace(
         _render_empty_language_activation(storage, lang_code, lang_meta, ui_lang)
         return
 
-    ctrl_top = st.columns([2.2, 2.0, 1.3, 1.5])
-    with ctrl_top[0]:
+    entries_by_id = {e["id"]: e for e in entries}
+    all_terms = sorted({e["term"] for e in entries if e.get("term")}, key=str.lower)
+    search_ph = "Kelime yazın..." if ui_lang == "tr" else "Type a word..."
+
+    # Balanced 3-column top control & search bar:
+    # Col 1 (left): Study Scope + Audio Speed | Col 2 (mid): Shuffle + Queue | Col 3 (right): Autocomplete Search
+    ctrl_cols = st.columns([1.4, 0.9, 1.7], gap="small")
+    with ctrl_cols[0]:
         study_mode = st.selectbox(
             tr(ui_lang, "study_scope"),
             options=list(STUDY_SCOPE_IDS),
@@ -678,7 +684,6 @@ def _render_study_workspace(
             placeholder="Seçin..." if ui_lang == "tr" else "Choose an option",
             key="study_mode",
         )
-    with ctrl_top[1]:
         current_rate = float(state["preferences"].get("speech_rate", 1.0))
         speech_rate = st.select_slider(
             tr(ui_lang, "audio_speed"),
@@ -689,28 +694,22 @@ def _render_study_workspace(
         if abs(speech_rate - current_rate) > 1e-6:
             state["preferences"]["speech_rate"] = float(speech_rate)
             storage.save_state(state)
-    with ctrl_top[2]:
-        st.write("")
-        if st.button(tr(ui_lang, "shuffle_btn"), width="stretch"):
+
+    with ctrl_cols[1]:
+        st.html('<div class="sh-col-spacer" aria-hidden="true">&nbsp;</div>')
+        if st.button(tr(ui_lang, "shuffle_btn"), width="stretch", key="btn_shuffle_study"):
             st.session_state["shuffle_seed"] = random.randint(1, 999_999)
             st.session_state["card_index"] = 0
             st.session_state["card_flipped"] = False
             st.rerun()
-    with ctrl_top[3]:
-        st.write("")
         st.button(
             tr(ui_lang, "queue_short_btn", n=len(review_queue_ids)),
             width="stretch",
+            key="btn_queue_study",
             on_click=_jump_to_review_queue,
         )
 
-    entries_by_id = {e["id"]: e for e in entries}
-    all_terms = sorted({e["term"] for e in entries if e.get("term")}, key=str.lower)
-    search_ph = "Kelime yazın..." if ui_lang == "tr" else "Type a word..."
-    session_cards: list[dict[str, Any]] = []
-    export_slug = f"{lang_code}_study"
-
-    if study_mode == "all_vocab":
+    with ctrl_cols[2]:
         selected_term = st.selectbox(
             tr(ui_lang, "search_offline"),
             options=all_terms,
@@ -719,17 +718,28 @@ def _render_study_workspace(
             key="study_search",
         )
         if selected_term:
-            session_cards = [e for e in entries if e["term"] == selected_term]
-        else:
-            session_cards = list(entries)
+            st.caption(
+                f"Seçili kelime: **{selected_term}**"
+                if ui_lang == "tr"
+                else f"Selected word: **{selected_term}**"
+            )
+
+    session_cards: list[dict[str, Any]] = []
+    export_slug = f"{lang_code}_study"
+
+    if study_mode == "all_vocab":
+        session_cards = [e for e in entries if e["term"] == selected_term] if selected_term else list(entries)
         export_slug = f"{lang_code}_all_vocabulary"
     elif study_mode == "review_queue":
-        session_cards = [entries_by_id[cid] for cid in review_queue_ids if cid in entries_by_id]
+        if selected_term:
+            session_cards = [e for e in entries if e["term"] == selected_term]
+        else:
+            session_cards = [entries_by_id[cid] for cid in review_queue_ids if cid in entries_by_id]
         export_slug = f"{lang_code}_review_queue"
     elif study_mode == "custom_deck":
         if not decks:
             st.info(tr(ui_lang, "no_custom_decks_info"))
-            session_cards = []
+            session_cards = [e for e in entries if e["term"] == selected_term] if selected_term else []
         else:
             deck_ids = list(decks.keys())
             selected_deck_id = st.selectbox(
@@ -738,42 +748,37 @@ def _render_study_workspace(
                 format_func=lambda did: f"{decks[did]['name']} ({len(decks[did].get('card_ids') or [])})",
             )
             deck = decks[selected_deck_id]
-            session_cards = [entries_by_id[cid] for cid in (deck.get("card_ids") or []) if cid in entries_by_id]
+            if selected_term:
+                session_cards = [e for e in entries if e["term"] == selected_term]
+            else:
+                session_cards = [entries_by_id[cid] for cid in (deck.get("card_ids") or []) if cid in entries_by_id]
             export_slug = f"{lang_code}_{selected_deck_id}"
     else:
         avail_pos = sorted({e.get("pos", "unspecified") for e in entries})
-        f_cols = st.columns([2.0, 1.15, 1.55, 1.3, 1.6])
+        f_cols = st.columns([1.15, 1.55, 1.3, 1.6], gap="small")
         with f_cols[0]:
-            selected_term = st.selectbox(
-                tr(ui_lang, "search_offline"),
-                options=all_terms,
-                index=None,
-                placeholder=search_ph,
-                key="study_search",
-            )
-        with f_cols[1]:
             sel_level = st.selectbox(
                 tr(ui_lang, "cefr_level"),
                 options=["ALL"] + list(CEFR_LEVELS),
                 format_func=lambda v: tr(ui_lang, "all_option") if v == "ALL" else v,
                 key="study_level",
             )
-        with f_cols[2]:
+        with f_cols[1]:
             sel_group = st.selectbox(
                 tr(ui_lang, "sub_group"),
                 options=["ALL"] + list(VOCAB_GROUPS),
                 format_func=lambda v: tr(ui_lang, "all_option") if v == "ALL" else group_label(ui_lang, v),
                 key="study_group",
             )
-        with f_cols[3]:
+        with f_cols[2]:
             sel_pos = st.selectbox(
                 tr(ui_lang, "pos_meta"),
                 options=["ALL"] + avail_pos,
                 format_func=lambda v: tr(ui_lang, "all_option") if v == "ALL" else v,
                 key="study_pos",
             )
-        with f_cols[4]:
-            st.write("")
+        with f_cols[3]:
+            st.html('<div class="sh-col-spacer" aria-hidden="true">&nbsp;</div>')
             st.button(
                 tr(ui_lang, "clear_filters_btn"),
                 key="btn_clear_study_filters",
