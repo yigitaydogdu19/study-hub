@@ -502,6 +502,116 @@ def apply_theme(theme_name: str) -> dict[str, str]:
       }}
 
       /* ================================================================
+         SIDEBAR LANGUAGE (TR / EN) & THEME (KOYU / AÇIK) FIXED COLORS
+         Overrides global button & hover styles with higher specificity
+         ================================================================ */
+      /* TR: Red background (#D32F2F), White text (#FFFFFF), Red border */
+      section[data-testid="stSidebar"] .st-key-btn_lang_tr button,
+      section[data-testid="stSidebar"] .st-key-btn_lang_tr [data-testid="stTooltipHoverTarget"] button,
+      section[data-testid="stSidebar"] .st-key-btn_lang_tr button[data-testid="stBaseButton-secondary"] {{
+        background-color: #D32F2F !important;
+        color: #FFFFFF !important;
+        border: 1.5px solid #D32F2F !important;
+      }}
+      section[data-testid="stSidebar"] .st-key-btn_lang_tr button p,
+      section[data-testid="stSidebar"] .st-key-btn_lang_tr button span,
+      section[data-testid="stSidebar"] .st-key-btn_lang_tr button * {{
+        color: #FFFFFF !important;
+        fill: #FFFFFF !important;
+      }}
+      section[data-testid="stSidebar"] .st-key-btn_lang_tr button:hover,
+      section[data-testid="stSidebar"] .st-key-btn_lang_tr button:focus,
+      section[data-testid="stSidebar"] .st-key-btn_lang_tr button:active {{
+        background-color: #B71C1C !important;
+        color: #FFFFFF !important;
+        border: 1.5px solid #B71C1C !important;
+        box-shadow: none !important;
+      }}
+      section[data-testid="stSidebar"] .st-key-btn_lang_tr button:hover *,
+      section[data-testid="stSidebar"] .st-key-btn_lang_tr button:focus * {{
+        color: #FFFFFF !important;
+      }}
+
+      /* EN: White background (#FFFFFF), Red text (#D32F2F), Red border */
+      section[data-testid="stSidebar"] .st-key-btn_lang_en button,
+      section[data-testid="stSidebar"] .st-key-btn_lang_en [data-testid="stTooltipHoverTarget"] button,
+      section[data-testid="stSidebar"] .st-key-btn_lang_en button[data-testid="stBaseButton-secondary"] {{
+        background-color: #FFFFFF !important;
+        color: #D32F2F !important;
+        border: 1.5px solid #D32F2F !important;
+      }}
+      section[data-testid="stSidebar"] .st-key-btn_lang_en button p,
+      section[data-testid="stSidebar"] .st-key-btn_lang_en button span,
+      section[data-testid="stSidebar"] .st-key-btn_lang_en button * {{
+        color: #D32F2F !important;
+        fill: #D32F2F !important;
+      }}
+      section[data-testid="stSidebar"] .st-key-btn_lang_en button:hover,
+      section[data-testid="stSidebar"] .st-key-btn_lang_en button:focus,
+      section[data-testid="stSidebar"] .st-key-btn_lang_en button:active {{
+        background-color: #FEE2E2 !important;
+        color: #D32F2F !important;
+        border: 1.5px solid #D32F2F !important;
+        box-shadow: none !important;
+      }}
+      section[data-testid="stSidebar"] .st-key-btn_lang_en button:hover *,
+      section[data-testid="stSidebar"] .st-key-btn_lang_en button:focus * {{
+        color: #D32F2F !important;
+      }}
+
+      /* Koyu / Dark: Black background (#111111), White text (#FFFFFF), Black border */
+      section[data-testid="stSidebar"] .st-key-btn_theme_dark button,
+      section[data-testid="stSidebar"] .st-key-btn_theme_dark button[data-testid="stBaseButton-secondary"] {{
+        background-color: #111111 !important;
+        color: #FFFFFF !important;
+        border: 1.5px solid #111111 !important;
+      }}
+      section[data-testid="stSidebar"] .st-key-btn_theme_dark button p,
+      section[data-testid="stSidebar"] .st-key-btn_theme_dark button span,
+      section[data-testid="stSidebar"] .st-key-btn_theme_dark button * {{
+        color: #FFFFFF !important;
+        fill: #FFFFFF !important;
+      }}
+      section[data-testid="stSidebar"] .st-key-btn_theme_dark button:hover,
+      section[data-testid="stSidebar"] .st-key-btn_theme_dark button:focus,
+      section[data-testid="stSidebar"] .st-key-btn_theme_dark button:active {{
+        background-color: #262626 !important;
+        color: #FFFFFF !important;
+        border: 1.5px solid #111111 !important;
+        box-shadow: none !important;
+      }}
+      section[data-testid="stSidebar"] .st-key-btn_theme_dark button:hover *,
+      section[data-testid="stSidebar"] .st-key-btn_theme_dark button:focus * {{
+        color: #FFFFFF !important;
+      }}
+
+      /* Açık / Light: White background (#FFFFFF), Black text (#111111), Black border */
+      section[data-testid="stSidebar"] .st-key-btn_theme_light button,
+      section[data-testid="stSidebar"] .st-key-btn_theme_light button[data-testid="stBaseButton-secondary"] {{
+        background-color: #FFFFFF !important;
+        color: #111111 !important;
+        border: 1.5px solid #111111 !important;
+      }}
+      section[data-testid="stSidebar"] .st-key-btn_theme_light button p,
+      section[data-testid="stSidebar"] .st-key-btn_theme_light button span,
+      section[data-testid="stSidebar"] .st-key-btn_theme_light button * {{
+        color: #111111 !important;
+        fill: #111111 !important;
+      }}
+      section[data-testid="stSidebar"] .st-key-btn_theme_light button:hover,
+      section[data-testid="stSidebar"] .st-key-btn_theme_light button:focus,
+      section[data-testid="stSidebar"] .st-key-btn_theme_light button:active {{
+        background-color: #F3F4F6 !important;
+        color: #111111 !important;
+        border: 1.5px solid #111111 !important;
+        box-shadow: none !important;
+      }}
+      section[data-testid="stSidebar"] .st-key-btn_theme_light button:hover *,
+      section[data-testid="stSidebar"] .st-key-btn_theme_light button:focus * {{
+        color: #111111 !important;
+      }}
+
+      /* ================================================================
          TEXT INPUT, NUMBER INPUT, TEXT AREA (Main + Sidebar)
          ================================================================ */
       [data-testid="stTextInput"] div[data-baseweb="input"],

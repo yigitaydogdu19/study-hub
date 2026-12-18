@@ -225,8 +225,8 @@ def _render_sidebar(
         with lang_btn_cols[0]:
             if st.button(
                 "TR",
-                key="btn_ui_lang_tr",
-                type="primary" if ui_lang == "tr" else "secondary",
+                key="btn_lang_tr",
+                type="secondary",
                 width="stretch",
                 help="Türkçe arayüz",
             ):
@@ -237,8 +237,8 @@ def _render_sidebar(
         with lang_btn_cols[1]:
             if st.button(
                 "EN",
-                key="btn_ui_lang_en",
-                type="primary" if ui_lang == "en" else "secondary",
+                key="btn_lang_en",
+                type="secondary",
                 width="stretch",
                 help="English interface",
             ):
@@ -256,7 +256,7 @@ def _render_sidebar(
             "</div>"
         )
 
-        # Theme toggle (Dark / Light — compact non-truncating buttons)
+        # Theme toggle (Dark / Light — custom high-contrast secondary buttons)
         current_theme = prefs.get("theme", "dark")
         st.caption(tr(ui_lang, "interface_theme"))
         theme_cols = st.columns(2)
@@ -264,7 +264,7 @@ def _render_sidebar(
             if st.button(
                 tr(ui_lang, "dark_mode"),
                 key="btn_theme_dark",
-                type="primary" if current_theme == "dark" else "secondary",
+                type="secondary",
                 width="stretch",
             ):
                 if current_theme != "dark":
@@ -275,7 +275,7 @@ def _render_sidebar(
             if st.button(
                 tr(ui_lang, "light_mode"),
                 key="btn_theme_light",
-                type="primary" if current_theme == "light" else "secondary",
+                type="secondary",
                 width="stretch",
             ):
                 if current_theme != "light":
