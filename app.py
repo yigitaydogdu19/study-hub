@@ -219,15 +219,16 @@ def _render_sidebar(
         ui_lang = "tr"
 
     with st.sidebar:
-        # 1) Top-of-sidebar Bilingual UI Selector (Türkçe / English)
+        # 1) Top-of-sidebar Bilingual UI Selector (TR / EN)
         st.caption(tr(ui_lang, "ui_language"))
         lang_btn_cols = st.columns(2)
         with lang_btn_cols[0]:
             if st.button(
-                "Türkçe",
+                "TR",
                 key="btn_ui_lang_tr",
                 type="primary" if ui_lang == "tr" else "secondary",
                 width="stretch",
+                help="Türkçe arayüz",
             ):
                 if ui_lang != "tr":
                     prefs["ui_language"] = "tr"
@@ -235,10 +236,11 @@ def _render_sidebar(
                     st.rerun()
         with lang_btn_cols[1]:
             if st.button(
-                "English",
+                "EN",
                 key="btn_ui_lang_en",
                 type="primary" if ui_lang == "en" else "secondary",
                 width="stretch",
+                help="English interface",
             ):
                 if ui_lang != "en":
                     prefs["ui_language"] = "en"
@@ -254,23 +256,32 @@ def _render_sidebar(
             "</div>"
         )
 
-        # Theme toggle (babader dark / light)
+        # Theme toggle (Dark / Light — compact non-truncating buttons)
         current_theme = prefs.get("theme", "dark")
-        theme_cols = st.columns([3, 2])
+        st.caption(tr(ui_lang, "interface_theme"))
+        theme_cols = st.columns(2)
         with theme_cols[0]:
-            st.caption(tr(ui_lang, "interface_theme"))
+            if st.button(
+                tr(ui_lang, "dark_mode"),
+                key="btn_theme_dark",
+                type="primary" if current_theme == "dark" else "secondary",
+                width="stretch",
+            ):
+                if current_theme != "dark":
+                    prefs["theme"] = "dark"
+                    storage.save_state(state)
+                    st.rerun()
         with theme_cols[1]:
-            is_light = st.toggle(
+            if st.button(
                 tr(ui_lang, "light_mode"),
-                value=(current_theme == "light"),
-                key="theme_toggle_widget",
-                label_visibility="visible",
-            )
-            new_theme = "light" if is_light else "dark"
-            if new_theme != current_theme:
-                prefs["theme"] = new_theme
-                storage.save_state(state)
-                st.rerun()
+                key="btn_theme_light",
+                type="primary" if current_theme == "light" else "secondary",
+                width="stretch",
+            ):
+                if current_theme != "light":
+                    prefs["theme"] = "light"
+                    storage.save_state(state)
+                    st.rerun()
 
         # Vocabulary Language switcher (data/deck layer switch without UI rewrite)
         lang_codes = list(languages.keys())
@@ -512,6 +523,43 @@ def _render_empty_language_activation(
         )
         st.success(f"data/vocab/{lang_code}_seed.json created.")
         st.rerun()
+
+
+def _render_cloze_drills(
+    cloze_items: list[dict[str, str]],
+    ui_lang: str,
+    key_prefix: str,
+) -> None:
+    """Render interactive Cloze drills with hidden answers by default (type-to-check + reveal toggle)."""
+    for idx_c, item in enumerate(cloze_items):
+        if idx_c > 0:
+            st.markdown("---")
+        st.markdown(f"**{item['title']}**")
+        st.markdown(f"> {item['prompt']}")
+        st.markdown(f"- **{tr(ui_lang, 'cloze_hint')}:** {item['hint']}")
+
+        item_key = f"{key_prefix}_{idx_c}_{item.get('card_id', idx_c)}"
+        guess = st.text_input(
+            tr(ui_lang, "cloze_input_label"),
+            placeholder=tr(ui_lang, "cloze_input_ph"),
+            key=f"cloze_guess_{item_key}",
+        )
+        expected = item.get("answer", "").strip()
+        if guess.strip():
+            if guess.strip().lower() == expected.lower():
+                st.success(f"{tr(ui_lang, 'cloze_correct')} `{expected}`")
+            else:
+                st.warning(tr(ui_lang, "cloze_wrong"))
+
+        reveal = st.toggle(
+            tr(ui_lang, "cloze_show_answer"),
+            value=False,
+            key=f"cloze_reveal_{item_key}",
+        )
+        if reveal:
+            st.info(f"**{tr(ui_lang, 'cloze_answer')}:** `{expected}`")
+            if item.get("example"):
+                st.caption(item["example"])
 
 
 def _render_study_workspace(
@@ -772,7 +820,7 @@ def _render_study_workspace(
     )
     mount_flashcard_interactions()
 
-    lower_cols = st.columns([1.2, 1.8])
+    lower_cols = st.columns([1.1, 1.9])
     with lower_cols[0]:
         with st.expander(tr(ui_lang, "assign_decks_exp"), expanded=False):
             if not decks:
@@ -784,6 +832,7 @@ def _render_study_workspace(
                     options=list(decks.keys()),
                     default=current_deck_ids,
                     format_func=lambda did: decks[did]["name"],
+                    placeholder=tr(ui_lang, "choose_deck_ph"),
                     key=f"card_decks_pick_{card['id']}",
                 )
                 if st.button(tr(ui_lang, "save_deck_membership"), key=f"save_card_decks_{card['id']}", width="stretch"):
@@ -795,30 +844,36 @@ def _render_study_workspace(
         with st.expander(tr(ui_lang, "ai_card_helper_exp"), expanded=False):
             if not ai_config.enabled:
                 st.caption(tr(ui_lang, "ai_off_hint"))
-            ai_btn_cols = st.columns(3)
+            ai_btn_cols = st.columns([1.15, 1.05, 0.85])
             cache_key = f"{lang_code}:{card['id']}"
             with ai_btn_cols[0]:
                 if st.button(tr(ui_lang, "ai_explain_btn"), key=f"ai_explain_{card['id']}", width="stretch"):
                     with st.spinner("..."):
-                        st.session_state["card_ai_output"][cache_key] = explain_vocab_card(ai_config, card)
+                        st.session_state["card_ai_output"][cache_key] = explain_vocab_card(
+                            ai_config, card, ui_lang=ui_lang
+                        )
             with ai_btn_cols[1]:
                 if st.button(tr(ui_lang, "ai_cloze_btn"), key=f"ai_cloze_{card['id']}", width="stretch"):
                     with st.spinner("..."):
                         st.session_state["card_ai_output"][cache_key] = generate_vocab_practice(
-                            ai_config, [card], mode_kind="examples_and_cloze"
+                            ai_config, [card], mode_kind="examples_and_cloze", ui_lang=ui_lang
                         )
             with ai_btn_cols[2]:
                 if st.button(tr(ui_lang, "ai_mcq_btn"), key=f"ai_mcq_{card['id']}", width="stretch"):
                     with st.spinner("..."):
                         st.session_state["card_ai_output"][cache_key] = generate_vocab_practice(
-                            ai_config, [card], mode_kind="mcq"
+                            ai_config, [card], mode_kind="mcq", ui_lang=ui_lang
                         )
 
             ai_res = st.session_state["card_ai_output"].get(cache_key)
             if ai_res is not None:
                 if ai_res.notice:
-                    st.caption(f"Mode: `{ai_res.mode}` · {ai_res.notice}")
-                if ai_res.content:
+                    mode_lbl = "Mod" if ui_lang == "tr" else "Mode"
+                    mode_val = "çevrimdışı" if (ui_lang == "tr" and ai_res.mode == "offline") else ai_res.mode
+                    st.caption(f"{mode_lbl}: `{mode_val}` · {ai_res.notice}")
+                if ai_res.cloze_items:
+                    _render_cloze_drills(ai_res.cloze_items, ui_lang=ui_lang, key_prefix=f"card_{card['id']}")
+                elif ai_res.content:
                     st.markdown(ai_res.content)
 
 
@@ -1080,6 +1135,7 @@ def _render_library_and_decks(
                     options=list(decks.keys()),
                     default=current_dids,
                     format_func=lambda did: decks[did]["name"],
+                    placeholder=tr(ui_lang, "choose_deck_ph"),
                     key=f"lib_card_decks_{picked_card_id}",
                 )
                 if st.button(tr(ui_lang, "update_card_decks"), key="btn_update_lib_card_decks"):
@@ -1162,6 +1218,7 @@ def _render_library_and_decks(
             options=list(by_id_p.keys()),
             default=list(by_id_p.keys())[:3],
             format_func=lambda cid: f"{by_id_p[cid]['term']} ({by_id_p[cid]['level']} · {group_label(ui_lang, by_id_p[cid]['group'])})",
+            placeholder=tr(ui_lang, "choose_words_ph"),
             max_selections=6,
         )
         p_cols = st.columns([1.6, 1.4])
@@ -1186,11 +1243,20 @@ def _render_library_and_decks(
         if run_batch:
             selected_cards = [by_id_p[cid] for cid in chosen_ids if cid in by_id_p]
             with st.spinner("..."):
-                res = generate_vocab_practice(ai_config, selected_cards, mode_kind=practice_kind)
-            if res.notice:
-                st.caption(f"Mode: `{res.mode}` · {res.notice}")
-            if res.content:
-                st.markdown(res.content)
+                st.session_state["batch_practice_output"] = generate_vocab_practice(
+                    ai_config, selected_cards, mode_kind=practice_kind, ui_lang=ui_lang
+                )
+
+        batch_res = st.session_state.get("batch_practice_output")
+        if batch_res is not None:
+            if batch_res.notice:
+                mode_lbl = "Mod" if ui_lang == "tr" else "Mode"
+                mode_val = "çevrimdışı" if (ui_lang == "tr" and batch_res.mode == "offline") else batch_res.mode
+                st.caption(f"{mode_lbl}: `{mode_val}` · {batch_res.notice}")
+            if batch_res.cloze_items:
+                _render_cloze_drills(batch_res.cloze_items, ui_lang=ui_lang, key_prefix="batch")
+            elif batch_res.content:
+                st.markdown(batch_res.content)
 
 
 # ----------------------------------------------------------------------

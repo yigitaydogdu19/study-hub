@@ -163,13 +163,14 @@ def render_vocab_flashcard(
         if deck_pills
         else f'<span>{html.escape(tr(ui_lang, "fc_no_deck"))}</span>'
     )
+    pos_prefix = html.escape(tr(ui_lang, "pos_prefix"))
     card_html = (
         '<div class="sh-flashcard" data-sh-flippable="true" title="Click or press Space to flip">'
         '<div class="sh-card-top">'
         '<div class="sh-pill-row">'
         f'<span class="sh-pill sh-pill-accent">{level}</span>'
         f'<span class="sh-pill">{g_label}</span>'
-        f'<span class="sh-pill">POS: {pos}</span>'
+        f'<span class="sh-pill">{pos_prefix}: {pos}</span>'
         f"{_rating_badge_html(progress_record, ui_lang=ui_lang)}"
         "</div>"
         f'<div class="sh-counter">{position} / {total}</div>'
@@ -272,7 +273,8 @@ def mount_flashcard_interactions() -> None:
             return buttons.find((btn) => matchFn((btn.innerText || '').trim()));
           }
 
-          const isFlipBtn = (t) => t.includes('Flip Card') || t.includes('Kartı Çevir');
+          const isFlipBtn = (t) =>
+            t.includes('Flip Card') || t.includes('Show Front') || t.includes('Kartı Çevir') || t.includes('Ön Yüze Dön');
           const isPrevBtn = (t) => t.includes('Prev') || t.includes('Önceki');
           const isNextBtn = (t) => t.includes('Next') || t.includes('Sonraki');
 

@@ -108,6 +108,7 @@ class AIResponse:
     mode: str  # "gemini" | "chatgpt" | "ollama" | "offline"
     content: str = ""
     staged_rows: list[dict[str, Any]] = field(default_factory=list)
+    cloze_items: list[dict[str, str]] = field(default_factory=list)
     offline_fallback: bool = False
     notice: str = ""
     model: str = ""
@@ -438,8 +439,33 @@ def _extract_json_items(raw_text: str, wrapper_key: str) -> list[dict[str, Any]]
 # ------------------------------------------------------------------
 
 
-def _offline_explain_vocab(card: dict[str, Any]) -> str:
+def _offline_explain_vocab(card: dict[str, Any], ui_lang: str = "en") -> str:
     group = str(card.get("group") or "daily_spoken")
+    if ui_lang == "tr":
+        tr_groups = {
+            "daily_spoken": "Günlük Konuşma",
+            "formal_written": "Resmi / Akademik",
+            "business_economics": "İş & Ekonomi",
+            "phrasal_verbs": "Phrasal Verbs",
+        }
+        g_label = tr_groups.get(group, group)
+        reg_hint = (
+            "Resmi / akademik kullanım — makale, rapor ve sınavlarda tercih edilir."
+            if group in ("formal_written", "business_economics")
+            else "Günlük konuşma ve doğal iletişimde sık kullanılır."
+        )
+        tr_meaning = card.get("meaning_tr") or "—"
+        tr_expl = card.get("explanation_tr") or card.get("notes") or "Ek not bulunmuyor."
+        return (
+            f"**Çevrimdışı Kart Özeti — `{card.get('term', '')}`**\n\n"
+            f"- **Seviye & Kullanım:** `{card.get('level', 'B1')}` · {g_label} ({reg_hint})\n"
+            f"- **Tür:** `{card.get('pos', 'unspecified')}`\n"
+            f"- **Türkçe Karşılık:** {tr_meaning}\n"
+            f"- **İngilizce Tanım:** {card.get('meaning', '')}\n"
+            f"- **Detay & Notlar:** {tr_expl}\n\n"
+            "_Daha detaylı nüans, register karşılaştırması ve kalıplar için sol menüden AI Asistanını etkinleştirebilirsiniz._"
+        )
+
     group_label = GROUP_LABELS.get(group, group)
     register_hint = (
         "Formal/academic register — prefer in essays, reports, and exams."
@@ -457,25 +483,49 @@ def _offline_explain_vocab(card: dict[str, Any]) -> str:
     )
 
 
-def _offline_cloze_practice(card: dict[str, Any]) -> str:
+def build_offline_cloze_item(card: dict[str, Any], ui_lang: str = "en") -> dict[str, str]:
+    """Build a structured offline cloze drill item with the answer kept separate from the prompt."""
     term = str(card.get("term") or "").strip()
     example = str(card.get("example") or "").strip()
+    level = str(card.get("level") or "B1")
+    pos = str(card.get("pos") or "")
+    meaning = str(card.get("meaning_tr") or card.get("meaning") or "") if ui_lang == "tr" else str(card.get("meaning") or "")
+
     if term and example:
-        pattern = re.compile(re.escape(term), flags=re.IGNORECASE)
-        cloze = pattern.sub("________", example, count=1)
+        # Blank out all occurrences (including inflected forms like abandon -> abandoned) so the answer never leaks
+        pattern = re.compile(r"\b" + re.escape(term) + r"\w*", flags=re.IGNORECASE)
+        cloze = pattern.sub("________", example)
         if cloze == example:
             first_word = term.split()[0]
-            cloze = re.sub(re.escape(first_word), "________", example, count=1, flags=re.IGNORECASE)
-        return (
-            f"**Offline Cloze Drill**\n\n"
-            f"> {cloze}\n\n"
-            f"- **Hint:** `{card.get('level', 'B1')}` · `{card.get('pos', '')}` — {card.get('meaning', '')}\n"
-            f"- **Answer:** `{term}`"
+            cloze = re.sub(r"\b" + re.escape(first_word) + r"\w*", "________", example, flags=re.IGNORECASE)
+        if cloze == example:
+            cloze = f"________ — ({example})"
+    else:
+        cloze = (
+            f"________ ({meaning})"
+            if ui_lang == "tr"
+            else f"________ ({meaning})"
         )
+
+    pos_tag = f"Tür: `{pos}`" if ui_lang == "tr" else f"POS: `{pos}`"
+    hint_text = f"`{level}` · {pos_tag} — {meaning}"
+    return {
+        "card_id": str(card.get("id") or term),
+        "title": "Boşluk Doldurma Alıştırması" if ui_lang == "tr" else "Cloze Drill",
+        "prompt": cloze,
+        "hint": hint_text,
+        "answer": term,
+        "example": example,
+    }
+
+
+def _offline_cloze_practice(card: dict[str, Any], ui_lang: str = "en") -> str:
+    item = build_offline_cloze_item(card, ui_lang=ui_lang)
+    hint_lbl = "İpucu" if ui_lang == "tr" else "Hint"
     return (
-        f"**Offline Recall Prompt**\n\n"
-        f"Define `{term}` and write one original sentence using it in a `{card.get('group', 'daily_spoken')}` context.\n\n"
-        f"- **Reference Meaning:** {card.get('meaning', '')}"
+        f"**{item['title']}**\n\n"
+        f"> {item['prompt']}\n\n"
+        f"- **{hint_lbl}:** {item['hint']}"
     )
 
 
@@ -484,10 +534,11 @@ def _offline_cloze_practice(card: dict[str, Any]) -> str:
 # ------------------------------------------------------------------
 
 
-def explain_vocab_card(config: AIConfig, card: dict[str, Any]) -> AIResponse:
+def explain_vocab_card(config: AIConfig, card: dict[str, Any], ui_lang: str = "en") -> AIResponse:
     """Explain nuance, daily_spoken vs formal_written register differences, and collocations."""
+    lang_note = "Respond in Turkish with clear English examples." if ui_lang == "tr" else "Respond in English."
     system_prompt = (
-        "You are a concise, precise language tutor. Explain vocabulary nuance clearly in Markdown. "
+        f"You are a concise, precise language tutor. {lang_note} Explain vocabulary nuance clearly in Markdown. "
         "Cover: (1) Nuance & core sense, (2) Register contrast (daily_spoken vs formal_written), "
         "(3) 3-4 high-utility collocations, (4) Common learner pitfall. Keep total output under 180 words."
     )
@@ -506,7 +557,7 @@ def explain_vocab_card(config: AIConfig, card: dict[str, Any]) -> AIResponse:
         return AIResponse(
             ok=False,
             mode="offline",
-            content=_offline_explain_vocab(card),
+            content=_offline_explain_vocab(card, ui_lang=ui_lang),
             offline_fallback=True,
             notice=notice,
         )
@@ -517,6 +568,7 @@ def generate_vocab_practice(
     config: AIConfig,
     cards: list[dict[str, Any]],
     mode_kind: str = "examples_and_cloze",
+    ui_lang: str = "en",
 ) -> AIResponse:
     """Generate extra example sentences or mini cloze/MCQ practice items from selected cards."""
     if not cards:
@@ -552,11 +604,13 @@ def generate_vocab_practice(
     user_prompt = f"{task_instruction}\n\nItems:\n{json.dumps(compact_cards, ensure_ascii=False, indent=2)}"
     ok, mode, text, notice = _dispatch_llm(config, system_prompt, user_prompt, temperature=0.45)
     if not ok:
-        fallback_blocks = [_offline_cloze_practice(c) for c in cards[:4]]
+        cloze_items = [build_offline_cloze_item(c, ui_lang=ui_lang) for c in cards[:4]]
+        fallback_blocks = [_offline_cloze_practice(c, ui_lang=ui_lang) for c in cards[:4]]
         return AIResponse(
             ok=False,
             mode="offline",
             content="\n\n---\n\n".join(fallback_blocks),
+            cloze_items=cloze_items,
             offline_fallback=True,
             notice=notice,
         )

@@ -19,6 +19,8 @@ PALETTES: dict[str, dict[str, str]] = {
         "border_strong": "#475569",
         "option_hover": "#273449",
         "option_selected": "#334155",
+        "chip_bg": "#334155",
+        "chip_text": "#F8FAFC",
         "text": "#F8FAFC",
         "text_muted": "#94A3B8",
         "accent": "#E6A844",
@@ -47,6 +49,8 @@ PALETTES: dict[str, dict[str, str]] = {
         "border_strong": "#94A3B8",
         "option_hover": "#F1F5F9",
         "option_selected": "#E2E8F0",
+        "chip_bg": "#E2E8F0",
+        "chip_text": "#111827",
         "text": "#111827",
         "text_muted": "#4B5563",
         "accent": "#B7791F",
@@ -70,7 +74,7 @@ def get_palette(theme_name: str) -> dict[str, str]:
 
 
 def apply_theme(theme_name: str) -> dict[str, str]:
-    """Inject babader-inspired dark/light CSS with full widget & popover contrast."""
+    """Inject babader-inspired dark/light CSS with strict button, input & selectbox contrast."""
     p = get_palette(theme_name)
     color_scheme = "light" if theme_name == "light" else "dark"
     css = f"""
@@ -92,6 +96,8 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         --sh-border-strong: {p['border_strong']};
         --sh-option-hover: {p['option_hover']};
         --sh-option-selected: {p['option_selected']};
+        --sh-chip-bg: {p['chip_bg']};
+        --sh-chip-text: {p['chip_text']};
         --sh-text: {p['text']};
         --sh-muted: {p['text_muted']};
         --sh-accent: {p['accent']};
@@ -128,9 +134,10 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         border-right: 1px solid var(--sh-border) !important;
       }}
 
-      [data-testid="stSidebar"], [data-testid="stSidebar"] p, [data-testid="stSidebar"] span,
-      [data-testid="stSidebar"] label, [data-testid="stSidebar"] div {{
-        color: var(--sh-text);
+      [data-testid="stSidebar"] p,
+      [data-testid="stSidebar"] label,
+      [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] {{
+        color: var(--sh-text) !important;
       }}
 
       .block-container {{
@@ -415,44 +422,79 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         margin-bottom: 0.85rem;
       }}
 
-      /* Buttons */
-      .stButton > button, .stFormSubmitButton > button {{
+      /* ================================================================
+         ALL BUTTONS (Main + Sidebar + Download + Form Submit)
+         High-contrast override for Streamlit 1.50+ data-testid structure
+         ================================================================ */
+      [data-testid="stButton"] button,
+      [data-testid="stDownloadButton"] button,
+      [data-testid="stFormSubmitButton"] button,
+      [data-testid="stBaseButton-secondary"],
+      [data-testid="stBaseButton-secondaryFormSubmit"],
+      .stButton button,
+      .stDownloadButton button,
+      .stFormSubmitButton button {{
         background-color: var(--sh-input-bg) !important;
+        background-image: none !important;
         color: var(--sh-input-text) !important;
         border: 1px solid var(--sh-border-strong) !important;
         border-radius: 8px !important;
         font-weight: 600 !important;
-        font-size: 0.86rem !important;
-        padding: 0.45rem 0.85rem !important;
+        font-size: 0.84rem !important;
+        padding: 0.42rem 0.72rem !important;
         transition: border-color 120ms ease, background-color 120ms ease !important;
       }}
-      .stButton > button:hover, .stFormSubmitButton > button:hover {{
+      [data-testid="stButton"] button *,
+      [data-testid="stDownloadButton"] button *,
+      [data-testid="stFormSubmitButton"] button *,
+      [data-testid="stBaseButton-secondary"] *,
+      [data-testid="stBaseButton-secondaryFormSubmit"] * {{
+        color: var(--sh-input-text) !important;
+        fill: var(--sh-input-text) !important;
+      }}
+      [data-testid="stButton"] button:hover,
+      [data-testid="stDownloadButton"] button:hover,
+      [data-testid="stFormSubmitButton"] button:hover,
+      [data-testid="stBaseButton-secondary"]:hover,
+      [data-testid="stBaseButton-secondaryFormSubmit"]:hover {{
         border-color: var(--sh-accent) !important;
         background-color: var(--sh-input-bg-alt) !important;
         color: var(--sh-input-text) !important;
-      }}
-      .stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"] {{
-        background-color: var(--sh-accent) !important;
-        color: #111827 !important;
-        border-color: var(--sh-accent) !important;
-      }}
-      .stButton > button[kind="primary"] p, .stFormSubmitButton > button[kind="primary"] p {{
-        color: #111827 !important;
-      }}
-      .stDownloadButton > button {{
-        background-color: var(--sh-input-bg) !important;
-        color: var(--sh-input-text) !important;
-        border: 1px solid var(--sh-border-strong) !important;
-        border-radius: 8px !important;
-        font-weight: 600 !important;
-        font-size: 0.85rem !important;
-      }}
-      .stDownloadButton > button:hover {{
-        border-color: var(--sh-accent) !important;
-        background-color: var(--sh-input-bg-alt) !important;
       }}
 
-      /* Text Input, Number Input, Text Area (Main + Sidebar) */
+      /* Primary Buttons */
+      [data-testid="stBaseButton-primary"],
+      [data-testid="stBaseButton-primaryFormSubmit"],
+      [data-testid="stButton"] button[kind="primary"],
+      [data-testid="stDownloadButton"] button[kind="primary"],
+      [data-testid="stFormSubmitButton"] button[kind="primary"] {{
+        background-color: var(--sh-accent) !important;
+        background-image: none !important;
+        color: #111827 !important;
+        border: 1px solid var(--sh-accent) !important;
+      }}
+      [data-testid="stBaseButton-primary"] *,
+      [data-testid="stBaseButton-primaryFormSubmit"] *,
+      [data-testid="stButton"] button[kind="primary"] *,
+      [data-testid="stDownloadButton"] button[kind="primary"] *,
+      [data-testid="stFormSubmitButton"] button[kind="primary"] * {{
+        color: #111827 !important;
+        fill: #111827 !important;
+      }}
+      [data-testid="stBaseButton-primary"]:hover,
+      [data-testid="stBaseButton-primaryFormSubmit"]:hover {{
+        filter: brightness(1.06);
+      }}
+
+      /* ================================================================
+         TEXT INPUT, NUMBER INPUT, TEXT AREA (Main + Sidebar)
+         ================================================================ */
+      [data-testid="stTextInput"] div[data-baseweb="input"],
+      [data-testid="stTextInput"] div[data-baseweb="base-input"],
+      [data-testid="stNumberInput"] div[data-baseweb="input"],
+      [data-testid="stNumberInput"] div[data-baseweb="base-input"],
+      [data-testid="stTextArea"] div[data-baseweb="textarea"],
+      [data-testid="stTextArea"] div[data-baseweb="base-input"],
       div[data-baseweb="input"],
       div[data-baseweb="input"] > div,
       div[data-baseweb="base-input"],
@@ -497,12 +539,30 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         color: var(--sh-input-text) !important;
       }}
 
-      /* Selectbox & Multiselect Controls (Main + Sidebar) */
+      /* ================================================================
+         SELECTBOX & MULTISELECT (Main + Sidebar + Inner BaseWeb Layers)
+         ================================================================ */
+      [data-testid="stSelectbox"] div[data-baseweb="select"],
+      [data-testid="stMultiSelect"] div[data-baseweb="select"],
+      div[data-baseweb="select"] {{
+        background-color: var(--sh-input-bg) !important;
+        color: var(--sh-input-text) !important;
+        border-radius: 8px !important;
+      }}
+      [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+      [data-testid="stMultiSelect"] div[data-baseweb="select"] > div,
       div[data-baseweb="select"] > div {{
         background-color: var(--sh-input-bg) !important;
         border: 1px solid var(--sh-input-border) !important;
         color: var(--sh-input-text) !important;
         border-radius: 8px !important;
+      }}
+      [data-testid="stSelectbox"] div[data-baseweb="select"] > div > div,
+      [data-testid="stMultiSelect"] div[data-baseweb="select"] > div > div,
+      div[data-baseweb="select"] > div > div,
+      div[data-baseweb="select"] > div > div > div {{
+        background-color: transparent !important;
+        color: var(--sh-input-text) !important;
       }}
       div[data-baseweb="select"] > div:focus-within {{
         border-color: var(--sh-accent) !important;
@@ -512,10 +572,12 @@ def apply_theme(theme_name: str) -> dict[str, str]:
       div[data-baseweb="select"] input {{
         color: var(--sh-input-text) !important;
         -webkit-text-fill-color: var(--sh-input-text) !important;
+        caret-color: var(--sh-input-text) !important;
       }}
       div[data-baseweb="select"] input::placeholder {{
         color: var(--sh-placeholder) !important;
         -webkit-text-fill-color: var(--sh-placeholder) !important;
+        opacity: 1 !important;
       }}
       div[data-baseweb="select"] svg {{
         fill: var(--sh-input-text) !important;
@@ -524,19 +586,20 @@ def apply_theme(theme_name: str) -> dict[str, str]:
 
       /* Multiselect selected chips */
       span[data-baseweb="tag"] {{
-        background-color: var(--sh-option-selected) !important;
-        color: var(--sh-input-text) !important;
+        background-color: var(--sh-chip-bg) !important;
+        color: var(--sh-chip-text) !important;
         border: 1px solid var(--sh-input-border) !important;
       }}
       span[data-baseweb="tag"] span,
       span[data-baseweb="tag"] svg {{
-        color: var(--sh-input-text) !important;
-        fill: var(--sh-input-text) !important;
+        color: var(--sh-chip-text) !important;
+        fill: var(--sh-chip-text) !important;
       }}
 
       /* Dropdown Menus & Popovers (Portal Overlay) */
       div[data-baseweb="popover"],
       div[data-baseweb="popover"] > div,
+      [data-testid="stSelectboxVirtualDropdown"],
       ul[data-baseweb="menu"],
       ul[role="listbox"] {{
         background-color: var(--sh-input-bg) !important;
@@ -545,21 +608,25 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         border-radius: 8px !important;
         box-shadow: var(--sh-shadow) !important;
       }}
+      [data-testid="stSelectboxVirtualDropdown"] li,
       li[role="option"],
       ul[data-baseweb="menu"] li,
       div[data-baseweb="popover"] li {{
         background-color: var(--sh-input-bg) !important;
         color: var(--sh-input-text) !important;
       }}
+      [data-testid="stSelectboxVirtualDropdown"] li *,
       li[role="option"] *,
       ul[data-baseweb="menu"] li * {{
         color: var(--sh-input-text) !important;
       }}
+      [data-testid="stSelectboxVirtualDropdown"] li:hover,
       li[role="option"]:hover,
       ul[data-baseweb="menu"] li:hover {{
         background-color: var(--sh-option-hover) !important;
         color: var(--sh-input-text) !important;
       }}
+      [data-testid="stSelectboxVirtualDropdown"] li[aria-selected="true"],
       li[role="option"][aria-selected="true"] {{
         background-color: var(--sh-option-selected) !important;
         color: var(--sh-input-text) !important;
