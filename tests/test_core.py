@@ -23,10 +23,14 @@ from src.importer import (
 )
 from src.scaffold import scaffold_course, scaffold_language
 from src.storage import StudyHubStorage
+from unittest.mock import MagicMock, patch
+
 from src.supabase_sync import (
+    DEFAULT_RESET_REDIRECT_URL,
     SupabaseConfig,
     SupabaseSession,
     SupabaseSyncClient,
+    is_valid_email,
     localize_auth_error,
     state_to_supabase_payload,
     supabase_row_to_state,
@@ -286,9 +290,87 @@ class TestStudyHubCore(unittest.TestCase):
 
         # Turkish localization of Supabase GoTrue auth errors
         self.assertIn("onaylanmamış", localize_auth_error("Email not confirmed", ui_lang="tr"))
+        self.assertIn("spam", localize_auth_error("Email not confirmed", ui_lang="tr").lower())
         self.assertIn("hatalı", localize_auth_error("Invalid login credentials", ui_lang="tr"))
         self.assertIn("zaten kayıtlı", localize_auth_error("User already registered", ui_lang="tr"))
         self.assertIn("6 karakter", localize_auth_error("Password should be at least 6 characters", ui_lang="tr"))
+        self.assertIn("farklı", localize_auth_error("same_password", ui_lang="tr"))
+        self.assertIn("süresi dolmuş", localize_auth_error("otp_expired", ui_lang="tr"))
+        self.assertIn("geçerli bir e-posta", localize_auth_error("Unable to validate email address", ui_lang="tr"))
+        self.assertIn("Çok fazla deneme", localize_auth_error("over_email_send_rate_limit", ui_lang="tr"))
+        self.assertIn("oturum", localize_auth_error("JWT expired", ui_lang="tr").lower())
+        # Unknown raw English error must never leak through
+        unknown_tr = localize_auth_error("SomeWeirdInternalGoTrueError XYZ_99", ui_lang="tr")
+        self.assertNotIn("SomeWeirdInternalGoTrueError", unknown_tr)
+        self.assertNotIn("XYZ_99", unknown_tr)
+
+    def test_email_validation_and_password_recovery_flow(self) -> None:
+        # Valid emails
+        self.assertTrue(is_valid_email("user@example.com"))
+        self.assertTrue(is_valid_email("first.last+tag@sub.domain.edu.tr"))
+        # Invalid/fake emails
+        for bad in ("", "notanemail", "a@b", "a@b.", "a@b.c", "a b@example.com", "a..b@example.com", ".a@example.com", "a@.example.com", "a@example.123"):
+            self.assertFalse(is_valid_email(bad), f"Expected invalid email: {bad!r}")
+
+        client = SupabaseSyncClient(SupabaseConfig(url="https://example.supabase.co", anon_key="anon-key"))
+
+        # Validation guards before HTTP call
+        self.assertFalse(client.reset_password_for_email("fake-email").ok)
+        self.assertFalse(client.sign_up("fake-email", "123456").ok)
+        self.assertFalse(client.sign_up("user@example.com", "123").ok)
+        self.assertFalse(client.update_user_password("tok", "123").ok)
+        self.assertFalse(client.update_user_password("", "123456").ok)
+
+        # Already-registered email returning HTTP 200 with empty identities
+        dup_resp = MagicMock(ok=True, status_code=200)
+        dup_resp.json.return_value = {"user": {"id": "u1", "email": "user@example.com", "identities": []}}
+        with patch("src.supabase_sync.requests.post", return_value=dup_resp):
+            dup_res = client.sign_up("user@example.com", "123456", ui_lang="tr")
+            self.assertFalse(dup_res.ok)
+            self.assertIn("zaten kayıtlı", dup_res.message)
+
+        # Successful sign-up requiring confirmation includes Turkish inbox/spam notice
+        ok_signup = MagicMock(ok=True, status_code=200)
+        ok_signup.json.return_value = {"user": {"id": "u2", "email": "new@example.com", "identities": [{"id": "i1"}]}}
+        with patch("src.supabase_sync.requests.post", return_value=ok_signup):
+            reg_res = client.sign_up("new@example.com", "123456", ui_lang="tr")
+            self.assertTrue(reg_res.ok)
+            self.assertTrue(reg_res.needs_email_confirmation)
+            self.assertIn("doğrulama", reg_res.message)
+            self.assertIn("spam", reg_res.message.lower())
+
+        # Password reset email sends exact redirect_to
+        ok_reset = MagicMock(ok=True, status_code=200)
+        with patch("src.supabase_sync.requests.post", return_value=ok_reset) as mock_post:
+            rec_res = client.reset_password_for_email("user@example.com", redirect_to=DEFAULT_RESET_REDIRECT_URL)
+            self.assertTrue(rec_res.ok)
+            self.assertIn("spam", rec_res.message.lower())
+            _, kwargs = mock_post.call_args
+            self.assertEqual(kwargs["params"]["redirect_to"], DEFAULT_RESET_REDIRECT_URL)
+            self.assertEqual(kwargs["json"], {"email": "user@example.com"})
+
+        # PKCE exchange + update_user_password
+        ok_pkce = MagicMock(ok=True, status_code=200)
+        ok_pkce.json.return_value = {
+            "access_token": "acc-123",
+            "refresh_token": "ref-123",
+            "user": {"id": "u1", "email": "user@example.com"},
+        }
+        with patch("src.supabase_sync.requests.post", return_value=ok_pkce):
+            ex_res = client.exchange_code_for_session("pkce-code")
+            self.assertTrue(ex_res.ok)
+            self.assertIsNotNone(ex_res.session)
+            assert ex_res.session is not None
+            self.assertEqual(ex_res.session.access_token, "acc-123")
+
+        ok_upd = MagicMock(ok=True, status_code=200)
+        with patch("src.supabase_sync.requests.put", return_value=ok_upd) as mock_put:
+            upd_res = client.update_user_password("acc-123", "newpass123")
+            self.assertTrue(upd_res.ok)
+            self.assertIn("güncellendi", upd_res.message)
+            _, kwargs = mock_put.call_args
+            self.assertEqual(kwargs["headers"]["Authorization"], "Bearer acc-123")
+            self.assertEqual(kwargs["json"], {"password": "newpass123"})
 
 
 if __name__ == "__main__":

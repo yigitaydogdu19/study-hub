@@ -8,12 +8,37 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 from dataclasses import dataclass
 from typing import Any
 
 import requests
 
 from src.schemas import STATE_SCHEMA_VERSION, default_namespace_bucket, utc_now_iso
+
+DEFAULT_RESET_REDIRECT_URL = (
+    "https://study-app-2v7zfdzpmtgjaqwipszfhu.streamlit.app/?mode=reset"
+)
+
+_EMAIL_RE = re.compile(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+)
+
+
+def is_valid_email(email: str) -> bool:
+    """Strictly validate email syntax to block fake/malformed addresses before calling Supabase."""
+    clean = (email or "").strip()
+    if not clean or len(clean) > 254 or " " in clean or ".." in clean:
+        return False
+    if not _EMAIL_RE.match(clean):
+        return False
+    local, domain = clean.rsplit("@", 1)
+    if not local or len(local) > 64 or local.startswith(".") or local.endswith("."):
+        return False
+    tld = domain.rsplit(".", 1)[-1]
+    return tld.isalpha() and len(tld) >= 2
 
 
 @dataclass(frozen=True)
@@ -153,41 +178,60 @@ def supabase_row_to_state(
 
 
 def localize_auth_error(raw_message: str, ui_lang: str = "tr") -> str:
-    """Translate common Supabase GoTrue auth errors into clear Turkish or English messages."""
+    """Translate Supabase GoTrue auth errors into clear Turkish (never leaking raw English codes)."""
     msg = (raw_message or "").strip()
     low = msg.lower()
     if ui_lang == "en":
         if "email not confirmed" in low:
-            return "Email not confirmed. Please check your inbox and click the verification link."
+            return "Email not confirmed. Please check your inbox and spam folder and click the verification link."
         if "invalid login credentials" in low or "invalid_credentials" in low:
             return "Invalid email or password."
-        if "already registered" in low or "already been registered" in low:
+        if "already registered" in low or "already been registered" in low or "user_already_exists" in low:
             return "This email is already registered. Try signing in instead."
+        if "same_password" in low or "different from the old password" in low:
+            return "New password must be different from your previous password."
         if "password should be at least" in low or "weak_password" in low:
             return "Password must be at least 6 characters long."
         if "unable to validate email" in low or "invalid email" in low or "invalid format" in low:
             return "Please enter a valid email address."
-        if "rate limit" in low or "too many requests" in low:
+        if "rate limit" in low or "too many requests" in low or "over_email_send" in low or "429" in low:
             return "Too many attempts. Please try again in a few minutes."
-        return msg or "Authentication error."
+        if "unauthorized" in low or "jwt" in low or "401" in low or "403" in low:
+            return "Your session is invalid or expired. Please request a new link and try again."
+        if "expired" in low or "otp_expired" in low or "invalid_grant" in low or "code verifier" in low or "flow state" in low:
+            return "The reset link is invalid or expired. Please request a new password reset link."
+        if "signup is disabled" in low or "signups not allowed" in low:
+            return "New registrations are currently disabled."
+        if "user not found" in low:
+            return "No account found with this email."
+        return "The request could not be completed. Please check your information and try again."
 
     if "email not confirmed" in low:
-        return "E-posta onaylanmamış, gelen kutunuzu kontrol edin."
+        return (
+            "E-posta adresiniz henüz onaylanmamış. Lütfen gelen kutunuzdaki "
+            "(veya spam klasöründeki) doğrulama linkine tıklayın."
+        )
     if "invalid login credentials" in low or "invalid_credentials" in low:
         return "E-posta veya şifre hatalı."
-    if "already registered" in low or "already been registered" in low:
+    if "already registered" in low or "already been registered" in low or "user_already_exists" in low:
         return "Bu e-posta zaten kayıtlı. 'Giriş Yap' ile devam edebilirsiniz."
+    if "same_password" in low or "different from the old password" in low:
+        return "Yeni şifreniz eski şifrenizden farklı olmalıdır."
     if "password should be at least" in low or "weak_password" in low:
         return "Şifre en az 6 karakter olmalıdır."
     if "unable to validate email" in low or "invalid email" in low or "invalid format" in low:
-        return "Geçerli bir e-posta adresi girin."
-    if "rate limit" in low or "too many requests" in low:
+        return "Lütfen geçerli bir e-posta adresi girin."
+    if "rate limit" in low or "too many requests" in low or "over_email_send" in low or "429" in low:
         return "Çok fazla deneme yapıldı. Lütfen birkaç dakika sonra tekrar deneyin."
+    if "unauthorized" in low or "jwt" in low or "401" in low or "403" in low:
+        return "Oturum geçersiz veya süresi dolmuş. Lütfen yeni bir sıfırlama bağlantısı isteyip tekrar deneyin."
+    if "expired" in low or "otp_expired" in low or "invalid_grant" in low or "code verifier" in low or "flow state" in low:
+        return "Şifre sıfırlama bağlantısı geçersiz veya süresi dolmuş. Lütfen yeni bir bağlantı isteyin."
     if "signup is disabled" in low or "signups not allowed" in low:
         return "Yeni kayıtlar şu an devre dışı."
     if "user not found" in low:
         return "Bu e-posta ile kayıtlı hesap bulunamadı."
-    return msg or "Kimlik doğrulama hatası."
+    return "İşlem tamamlanamadı. Lütfen bilgilerinizi kontrol edip tekrar deneyin."
 
 
 class SupabaseSyncClient:
@@ -225,13 +269,27 @@ class SupabaseSyncClient:
         if not self.config.configured:
             return SyncResult(
                 ok=False,
-                message="Supabase yapılandırılmamış." if ui_lang == "tr" else "Supabase is not configured.",
+                message="Sistem bağlantısı henüz yapılandırılmamış." if ui_lang == "tr" else "Supabase is not configured.",
             )
         clean_email = (email or "").strip()
         if not clean_email or not password:
             return SyncResult(
                 ok=False,
                 message="E-posta ve şifre gereklidir." if ui_lang == "tr" else "Email and password are required.",
+            )
+        if not is_valid_email(clean_email):
+            return SyncResult(
+                ok=False,
+                message=(
+                    "Lütfen geçerli bir e-posta adresi girin (ör. adiniz@ornek.com)."
+                    if ui_lang == "tr"
+                    else "Please enter a valid email address."
+                ),
+            )
+        if len(password) < 6:
+            return SyncResult(
+                ok=False,
+                message="Şifre en az 6 karakter olmalıdır." if ui_lang == "tr" else "Password must be at least 6 characters long.",
             )
         try:
             resp = requests.post(
@@ -249,6 +307,13 @@ class SupabaseSyncClient:
             user_id = str((user or {}).get("id") or "")
             user_email = str((user or {}).get("email") or clean_email)
 
+            identities = (user or {}).get("identities")
+            if not access_token and isinstance(identities, list) and len(identities) == 0:
+                return SyncResult(
+                    ok=False,
+                    message=localize_auth_error("User already registered", ui_lang=ui_lang),
+                )
+
             if access_token and user_id:
                 return SyncResult(
                     ok=True,
@@ -264,18 +329,19 @@ class SupabaseSyncClient:
                 ok=True,
                 needs_email_confirmation=True,
                 message=(
-                    "Kayıt başarılı! Giriş yapmadan önce e-postanıza gelen onay linkine tıklayın."
+                    "Kayıt başarılı! E-posta adresinize gönderilen doğrulama bağlantısına tıklamadan "
+                    "giriş yapamazsınız. Lütfen gelen kutunuzu ve spam klasörünüzü kontrol edin."
                     if ui_lang == "tr"
-                    else "Sign up successful! Click the confirmation link sent to your email before signing in."
+                    else "Sign up successful! Please click the verification link sent to your email before signing in."
                 ),
             )
         except (requests.RequestException, ValueError, OSError):
             return SyncResult(
                 ok=False,
                 message=(
-                    "Supabase sunucusuna erişilemiyor (çevrimdışı mod)."
+                    "Sunucuya erişilemiyor. Lütfen internet bağlantınızı kontrol edip tekrar deneyin."
                     if ui_lang == "tr"
-                    else "Supabase is unreachable (offline mode)."
+                    else "Server is unreachable. Please check your connection and try again."
                 ),
             )
 
@@ -284,13 +350,22 @@ class SupabaseSyncClient:
         if not self.config.configured:
             return SyncResult(
                 ok=False,
-                message="Supabase yapılandırılmamış." if ui_lang == "tr" else "Supabase is not configured.",
+                message="Sistem bağlantısı henüz yapılandırılmamış." if ui_lang == "tr" else "Supabase is not configured.",
             )
         clean_email = (email or "").strip()
         if not clean_email or not password:
             return SyncResult(
                 ok=False,
                 message="E-posta ve şifre gereklidir." if ui_lang == "tr" else "Email and password are required.",
+            )
+        if not is_valid_email(clean_email):
+            return SyncResult(
+                ok=False,
+                message=(
+                    "Lütfen geçerli bir e-posta adresi girin."
+                    if ui_lang == "tr"
+                    else "Please enter a valid email address."
+                ),
             )
         try:
             resp = requests.post(
@@ -311,7 +386,7 @@ class SupabaseSyncClient:
             if not access_token or not user_id:
                 return SyncResult(
                     ok=False,
-                    message="Oturum belirteci alınamadı." if ui_lang == "tr" else "Could not retrieve session token.",
+                    message="Oturum doğrulanamadı. Lütfen tekrar deneyin." if ui_lang == "tr" else "Could not retrieve session token.",
                 )
             return SyncResult(
                 ok=True,
@@ -327,9 +402,225 @@ class SupabaseSyncClient:
             return SyncResult(
                 ok=False,
                 message=(
-                    "Supabase sunucusuna erişilemiyor (çevrimdışı mod)."
+                    "Sunucuya erişilemiyor. Lütfen internet bağlantınızı kontrol edip tekrar deneyin."
                     if ui_lang == "tr"
-                    else "Supabase is unreachable (offline mode)."
+                    else "Server is unreachable. Please check your connection and try again."
+                ),
+            )
+
+    def reset_password_for_email(
+        self,
+        email: str,
+        redirect_to: str = DEFAULT_RESET_REDIRECT_URL,
+        ui_lang: str = "tr",
+    ) -> SyncResult:
+        """Trigger a Supabase password recovery email pointing to `redirect_to`."""
+        if not self.config.configured:
+            return SyncResult(
+                ok=False,
+                message="Sistem bağlantısı henüz yapılandırılmamış." if ui_lang == "tr" else "Supabase is not configured.",
+            )
+        clean_email = (email or "").strip()
+        if not is_valid_email(clean_email):
+            return SyncResult(
+                ok=False,
+                message=(
+                    "Lütfen geçerli bir e-posta adresi girin."
+                    if ui_lang == "tr"
+                    else "Please enter a valid email address."
+                ),
+            )
+        try:
+            resp = requests.post(
+                f"{self.config.url}/auth/v1/recover",
+                params={"redirect_to": redirect_to} if redirect_to else None,
+                headers=self._base_headers(),
+                json={"email": clean_email},
+                timeout=self.config.timeout_seconds,
+            )
+            if not resp.ok:
+                return SyncResult(ok=False, message=localize_auth_error(self._extract_error(resp), ui_lang=ui_lang))
+            return SyncResult(
+                ok=True,
+                message=(
+                    "Şifre sıfırlama bağlantısı gönderildi! Lütfen gelen kutunuzu ve spam klasörünüzü kontrol edin."
+                    if ui_lang == "tr"
+                    else "Password reset link sent! Please check your inbox and spam folder."
+                ),
+            )
+        except (requests.RequestException, ValueError, OSError):
+            return SyncResult(
+                ok=False,
+                message=(
+                    "Sunucuya erişilemiyor. Lütfen internet bağlantınızı kontrol edip tekrar deneyin."
+                    if ui_lang == "tr"
+                    else "Server is unreachable. Please check your connection and try again."
+                ),
+            )
+
+    def exchange_code_for_session(
+        self,
+        auth_code: str,
+        code_verifier: str = "",
+        ui_lang: str = "tr",
+    ) -> SyncResult:
+        """Exchange a Supabase PKCE `auth_code` from URL query params for a session."""
+        if not self.config.configured:
+            return SyncResult(
+                ok=False,
+                message="Sistem bağlantısı henüz yapılandırılmamış." if ui_lang == "tr" else "Supabase is not configured.",
+            )
+        clean_code = (auth_code or "").strip()
+        if not clean_code:
+            return SyncResult(
+                ok=False,
+                message=localize_auth_error("invalid_grant", ui_lang=ui_lang),
+            )
+        payload: dict[str, str] = {"auth_code": clean_code}
+        if code_verifier:
+            payload["code_verifier"] = code_verifier
+        try:
+            resp = requests.post(
+                f"{self.config.url}/auth/v1/token",
+                params={"grant_type": "pkce"},
+                headers=self._base_headers(),
+                json=payload,
+                timeout=self.config.timeout_seconds,
+            )
+            if not resp.ok:
+                return SyncResult(ok=False, message=localize_auth_error(self._extract_error(resp), ui_lang=ui_lang))
+            data = resp.json()
+            access_token = str(data.get("access_token") or "")
+            refresh_token = str(data.get("refresh_token") or "")
+            user = data.get("user") or {}
+            user_id = str(user.get("id") or "")
+            user_email = str(user.get("email") or "")
+            if not access_token:
+                return SyncResult(
+                    ok=False,
+                    message=localize_auth_error("invalid_grant", ui_lang=ui_lang),
+                )
+            return SyncResult(
+                ok=True,
+                session=SupabaseSession(
+                    user_id=user_id,
+                    email=user_email,
+                    access_token=access_token,
+                    refresh_token=refresh_token,
+                ),
+            )
+        except (requests.RequestException, ValueError, OSError):
+            return SyncResult(
+                ok=False,
+                message=(
+                    "Sunucuya erişilemiyor. Lütfen internet bağlantınızı kontrol edip tekrar deneyin."
+                    if ui_lang == "tr"
+                    else "Server is unreachable. Please check your connection and try again."
+                ),
+            )
+
+    def verify_recovery_token_hash(
+        self,
+        token_hash: str,
+        ui_lang: str = "tr",
+    ) -> SyncResult:
+        """Verify a Supabase recovery `token_hash` (email template flow) and obtain a session."""
+        if not self.config.configured:
+            return SyncResult(
+                ok=False,
+                message="Sistem bağlantısı henüz yapılandırılmamış." if ui_lang == "tr" else "Supabase is not configured.",
+            )
+        clean_hash = (token_hash or "").strip()
+        if not clean_hash:
+            return SyncResult(
+                ok=False,
+                message=localize_auth_error("otp_expired", ui_lang=ui_lang),
+            )
+        try:
+            resp = requests.post(
+                f"{self.config.url}/auth/v1/verify",
+                headers=self._base_headers(),
+                json={"token_hash": clean_hash, "type": "recovery"},
+                timeout=self.config.timeout_seconds,
+            )
+            if not resp.ok:
+                return SyncResult(ok=False, message=localize_auth_error(self._extract_error(resp), ui_lang=ui_lang))
+            data = resp.json()
+            access_token = str(data.get("access_token") or "")
+            refresh_token = str(data.get("refresh_token") or "")
+            user = data.get("user") or {}
+            user_id = str(user.get("id") or "")
+            user_email = str(user.get("email") or "")
+            if not access_token:
+                return SyncResult(
+                    ok=False,
+                    message=localize_auth_error("otp_expired", ui_lang=ui_lang),
+                )
+            return SyncResult(
+                ok=True,
+                session=SupabaseSession(
+                    user_id=user_id,
+                    email=user_email,
+                    access_token=access_token,
+                    refresh_token=refresh_token,
+                ),
+            )
+        except (requests.RequestException, ValueError, OSError):
+            return SyncResult(
+                ok=False,
+                message=(
+                    "Sunucuya erişilemiyor. Lütfen internet bağlantınızı kontrol edip tekrar deneyin."
+                    if ui_lang == "tr"
+                    else "Server is unreachable. Please check your connection and try again."
+                ),
+            )
+
+    def update_user_password(
+        self,
+        access_token: str,
+        new_password: str,
+        ui_lang: str = "tr",
+    ) -> SyncResult:
+        """Update the authenticated user's password via Supabase GoTrue `PUT /auth/v1/user`."""
+        if not self.config.configured:
+            return SyncResult(
+                ok=False,
+                message="Sistem bağlantısı henüz yapılandırılmamış." if ui_lang == "tr" else "Supabase is not configured.",
+            )
+        if not (access_token or "").strip():
+            return SyncResult(
+                ok=False,
+                message=localize_auth_error("invalid_grant", ui_lang=ui_lang),
+            )
+        if len(new_password or "") < 6:
+            return SyncResult(
+                ok=False,
+                message="Şifre en az 6 karakter olmalıdır." if ui_lang == "tr" else "Password must be at least 6 characters long.",
+            )
+        try:
+            resp = requests.put(
+                f"{self.config.url}/auth/v1/user",
+                headers=self._base_headers(access_token.strip()),
+                json={"password": new_password},
+                timeout=self.config.timeout_seconds,
+            )
+            if not resp.ok:
+                return SyncResult(ok=False, message=localize_auth_error(self._extract_error(resp), ui_lang=ui_lang))
+            return SyncResult(
+                ok=True,
+                message=(
+                    "Şifreniz başarıyla güncellendi! Yeni şifrenizle giriş yapabilirsiniz."
+                    if ui_lang == "tr"
+                    else "Your password has been updated! You can now sign in with your new password."
+                ),
+            )
+        except (requests.RequestException, ValueError, OSError):
+            return SyncResult(
+                ok=False,
+                message=(
+                    "Sunucuya erişilemiyor. Lütfen internet bağlantınızı kontrol edip tekrar deneyin."
+                    if ui_lang == "tr"
+                    else "Server is unreachable. Please check your connection and try again."
                 ),
             )
 

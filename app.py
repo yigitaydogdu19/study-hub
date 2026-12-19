@@ -95,8 +95,10 @@ from src.schemas import (
 )
 from src.storage import StudyHubStorage
 from src.supabase_sync import (
+    DEFAULT_RESET_REDIRECT_URL,
     SupabaseConfig,
     SupabaseSyncClient,
+    is_valid_email,
     supabase_row_to_state,
 )
 from src.ui.components import (
@@ -169,6 +171,8 @@ def _init_session_defaults() -> None:
         "supabase_sync_status": "",
         "sb_auth_mode": "login",
         "auth_ui_lang": "tr",
+        "auth_flash_success": "",
+        "recovery_access_token": "",
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -2008,16 +2012,16 @@ def _render_course_modules(
 # ----------------------------------------------------------------------
 
 
-def _render_auth_gate(
-    base_reader: StudyHubStorage,
-    sb_client: SupabaseSyncClient,
-    default_lang: str,
-) -> None:
-    ui_lang = st.session_state.get("auth_ui_lang", "tr")
-    if ui_lang not in ("tr", "en"):
-        ui_lang = "tr"
+def _qp_str(name: str) -> str:
+    """Safely read a single query parameter value as a stripped string."""
+    val = st.query_params.get(name)
+    if isinstance(val, list):
+        return str(val[0] or "").strip() if val else ""
+    return str(val or "").strip()
 
-    # Hide sidebar completely & center a sleek max-420px card
+
+def _inject_auth_card_css() -> None:
+    """Hide sidebar completely & center a sleek max-420px auth card."""
     st.html(
         "<style>"
         '[data-testid="stSidebar"],'
@@ -2042,16 +2046,144 @@ def _render_auth_gate(
         "</style>"
     )
 
+
+def _render_password_reset_screen(sb_client: SupabaseSyncClient) -> None:
+    """Automatic Turkish 'Yeni Şifre Belirle' screen for Supabase recovery redirects."""
+    _inject_auth_card_css()
+
+    url_code = _qp_str("code")
+    url_token_hash = _qp_str("token_hash")
+    url_access_token = _qp_str("access_token")
+    if url_access_token:
+        st.session_state["recovery_access_token"] = url_access_token
+
+    session_token = str(st.session_state.get("recovery_access_token") or "").strip()
+
+    # Bridge implicit-flow `#access_token=...` hash fragments into query params for Streamlit
+    if not url_code and not url_token_hash and not session_token:
+        st.iframe(
+            "<script>"
+            "(function(){"
+            "try{"
+            "var win=window.parent;"
+            "var h=win.location.hash||'';"
+            "if(!h||h.indexOf('access_token=')===-1)return;"
+            "var p=new URLSearchParams(h.slice(1));"
+            "var tok=p.get('access_token');"
+            "if(!tok)return;"
+            "var q=new URLSearchParams(win.location.search||'');"
+            "q.set('mode','reset');"
+            "q.set('access_token',tok);"
+            "win.location.replace(win.location.pathname+'?'+q.toString());"
+            "}catch(e){}"
+            "})();"
+            "</script>",
+            height=1,
+        )
+
     with st.container(border=True, key="auth_gate_card"):
         st.html(
             '<div class="sh-auth-header">'
-            '<h1 class="sh-auth-title">◈ Study Hub</h1>'
-            f'<p class="sh-auth-sub">{html.escape(tr(ui_lang, "cloud_auth_subtitle"))}</p>'
+            '<h1 class="sh-auth-title">Yeni Şifre Belirle</h1>'
+            '<p class="sh-auth-sub">Hesabınız için en az 6 karakterli yeni bir şifre oluşturun.</p>'
             "</div>"
         )
 
         if not sb_client.config.configured:
-            st.warning(tr(ui_lang, "cloud_not_configured"))
+            st.warning("Bulut kimlik doğrulama sistemi henüz yapılandırılmamış.")
+            return
+
+        if not url_code and not url_token_hash and not session_token:
+            st.info(
+                "Şifre sıfırlama bağlantınız doğrulanıyor. Bağlantı açılmazsa veya süresi dolduysa "
+                "giriş ekranından yeni bir şifre sıfırlama bağlantısı isteyebilirsiniz."
+            )
+
+        with st.form("auth_reset_password_form", border=False):
+            new_pass = st.text_input(
+                "Yeni Şifre",
+                type="password",
+                key="reset_new_pass",
+                placeholder="En az 6 karakter",
+            )
+            new_pass_confirm = st.text_input(
+                "Yeni Şifre (Tekrar)",
+                type="password",
+                key="reset_new_pass_confirm",
+                placeholder="Yeni şifrenizi tekrar girin",
+            )
+            if st.form_submit_button("Şifremi Güncelle", type="primary", width="stretch"):
+                if not new_pass or not new_pass_confirm:
+                    st.error("Lütfen yeni şifre alanlarının ikisini de doldurun.")
+                elif new_pass != new_pass_confirm:
+                    st.error("Girilen şifreler birbiriyle eşleşmiyor.")
+                elif len(new_pass) < 6:
+                    st.error("Şifre en az 6 karakter olmalıdır.")
+                else:
+                    active_tok = str(st.session_state.get("recovery_access_token") or "").strip()
+                    exchange_err = ""
+                    if not active_tok and url_code:
+                        ex_res = sb_client.exchange_code_for_session(url_code, ui_lang="tr")
+                        if ex_res.ok and ex_res.session and ex_res.session.access_token:
+                            active_tok = ex_res.session.access_token
+                            st.session_state["recovery_access_token"] = active_tok
+                        else:
+                            exchange_err = ex_res.message
+                    elif not active_tok and url_token_hash:
+                        ver_res = sb_client.verify_recovery_token_hash(url_token_hash, ui_lang="tr")
+                        if ver_res.ok and ver_res.session and ver_res.session.access_token:
+                            active_tok = ver_res.session.access_token
+                            st.session_state["recovery_access_token"] = active_tok
+                        else:
+                            exchange_err = ver_res.message
+
+                    if not active_tok:
+                        st.error(
+                            exchange_err
+                            or "Şifre sıfırlama bağlantısı geçersiz veya süresi dolmuş. Lütfen yeni bir bağlantı isteyin."
+                        )
+                    else:
+                        upd_res = sb_client.update_user_password(active_tok, new_pass, ui_lang="tr")
+                        if upd_res.ok:
+                            st.session_state["recovery_access_token"] = ""
+                            st.session_state["supabase_session"] = None
+                            st.session_state["sb_auth_mode"] = "login"
+                            st.session_state["auth_flash_success"] = upd_res.message
+                            st.query_params.clear()
+                            st.rerun()
+                        else:
+                            st.error(upd_res.message)
+
+        if st.button("Giriş Ekranına Dön", key="reset_back_to_login", type="secondary", width="stretch"):
+            st.session_state["recovery_access_token"] = ""
+            st.session_state["sb_auth_mode"] = "login"
+            st.query_params.clear()
+            st.rerun()
+
+
+def _render_auth_gate(
+    base_reader: StudyHubStorage,
+    sb_client: SupabaseSyncClient,
+    default_lang: str,
+) -> None:
+    ui_lang = "tr"
+    _inject_auth_card_css()
+
+    with st.container(border=True, key="auth_gate_card"):
+        st.html(
+            '<div class="sh-auth-header">'
+            '<h1 class="sh-auth-title">◈ Study Hub</h1>'
+            '<p class="sh-auth-sub">İlerlemenizi ve destelerinizi kaydetmek için giriş yapın.</p>'
+            "</div>"
+        )
+
+        flash_msg = str(st.session_state.get("auth_flash_success") or "").strip()
+        if flash_msg:
+            st.success(flash_msg)
+            st.session_state["auth_flash_success"] = ""
+
+        if not sb_client.config.configured:
+            st.warning("Bulut kimlik doğrulama sistemi henüz yapılandırılmamış.")
             return
 
         auth_mode = st.session_state.get("sb_auth_mode", "login")
@@ -2061,7 +2193,7 @@ def _render_auth_gate(
         sw_cols = st.columns(2)
         with sw_cols[0]:
             if st.button(
-                tr(ui_lang, "cloud_tab_login"),
+                "Giriş Yap",
                 key="auth_gate_mode_login",
                 type="primary" if auth_mode == "login" else "secondary",
                 width="stretch",
@@ -2071,7 +2203,7 @@ def _render_auth_gate(
                     st.rerun()
         with sw_cols[1]:
             if st.button(
-                tr(ui_lang, "cloud_tab_signup"),
+                "Kayıt Ol",
                 key="auth_gate_mode_signup",
                 type="primary" if auth_mode == "signup" else "secondary",
                 width="stretch",
@@ -2085,71 +2217,97 @@ def _render_auth_gate(
         if auth_mode == "login":
             with st.form("auth_gate_login_form", border=False):
                 in_email = st.text_input(
-                    tr(ui_lang, "cloud_email"),
+                    "E-posta",
                     key="auth_in_email",
                     placeholder="ornek@email.com",
                 )
                 in_pass = st.text_input(
-                    tr(ui_lang, "cloud_password"),
+                    "Şifre",
                     type="password",
                     key="auth_in_pass",
                     placeholder="••••••••",
                 )
-                if st.form_submit_button(tr(ui_lang, "cloud_login_btn"), type="primary", width="stretch"):
-                    auth_res = sb_client.sign_in(in_email, in_pass, ui_lang=ui_lang)
-                    if auth_res.ok and auth_res.session:
-                        st.session_state["supabase_session"] = auth_res.session
-                        load_res = sb_client.load_user_progress(auth_res.session)
-                        if load_res.session:
-                            st.session_state["supabase_session"] = load_res.session
-                        if load_res.ok and load_res.data:
-                            hydrated = supabase_row_to_state(load_res.data, fallback_state=fallback_template)
-                            migrated, _, _ = base_reader.migrate_state(hydrated, default_language=default_lang)
-                            st.session_state["cloud_state"] = migrated
-                        else:
-                            fresh_state = fallback_template
-                            fresh_state["preferences"]["ui_language"] = ui_lang
-                            st.session_state["cloud_state"] = fresh_state
-                            sb_client.save_user_progress(st.session_state["supabase_session"], fresh_state)
-                        st.rerun()
+                if st.form_submit_button("Giriş Yap", type="primary", width="stretch"):
+                    clean_in_email = (in_email or "").strip()
+                    if not clean_in_email or not in_pass:
+                        st.error("Lütfen e-posta ve şifre alanlarını doldurun.")
+                    elif not is_valid_email(clean_in_email):
+                        st.error("Lütfen geçerli bir e-posta adresi girin.")
                     else:
-                        st.error(auth_res.message)
+                        auth_res = sb_client.sign_in(clean_in_email, in_pass, ui_lang=ui_lang)
+                        if auth_res.ok and auth_res.session:
+                            st.session_state["supabase_session"] = auth_res.session
+                            load_res = sb_client.load_user_progress(auth_res.session)
+                            if load_res.session:
+                                st.session_state["supabase_session"] = load_res.session
+                            if load_res.ok and load_res.data:
+                                hydrated = supabase_row_to_state(load_res.data, fallback_state=fallback_template)
+                                migrated, _, _ = base_reader.migrate_state(hydrated, default_language=default_lang)
+                                st.session_state["cloud_state"] = migrated
+                            else:
+                                fresh_state = fallback_template
+                                fresh_state["preferences"]["ui_language"] = ui_lang
+                                st.session_state["cloud_state"] = fresh_state
+                                sb_client.save_user_progress(st.session_state["supabase_session"], fresh_state)
+                            st.rerun()
+                        else:
+                            st.error(auth_res.message)
+
+            with st.expander("Şifremi Unuttum", expanded=False):
+                with st.form("auth_forgot_password_form", border=False):
+                    reset_email = st.text_input(
+                        "Kayıtlı E-posta Adresiniz",
+                        key="auth_forgot_email",
+                        placeholder="ornek@email.com",
+                    )
+                    if st.form_submit_button("Şifre Sıfırlama Bağlantısı Gönder", type="secondary", width="stretch"):
+                        clean_reset_email = (reset_email or "").strip()
+                        if not is_valid_email(clean_reset_email):
+                            st.error("Lütfen geçerli bir e-posta adresi girin.")
+                        else:
+                            rec_res = sb_client.reset_password_for_email(
+                                clean_reset_email,
+                                redirect_to=DEFAULT_RESET_REDIRECT_URL,
+                                ui_lang="tr",
+                            )
+                            if rec_res.ok:
+                                st.success(rec_res.message)
+                            else:
+                                st.error(rec_res.message)
         else:
             with st.form("auth_gate_signup_form", border=False):
                 up_email = st.text_input(
-                    tr(ui_lang, "cloud_email"),
+                    "E-posta",
                     key="auth_up_email",
                     placeholder="ornek@email.com",
                 )
                 up_pass = st.text_input(
-                    tr(ui_lang, "cloud_password"),
+                    "Şifre",
                     type="password",
                     key="auth_up_pass",
-                    placeholder="••••••••",
+                    placeholder="En az 6 karakter",
                 )
-                if st.form_submit_button(tr(ui_lang, "cloud_signup_btn"), type="primary", width="stretch"):
-                    reg_res = sb_client.sign_up(up_email, up_pass, ui_lang=ui_lang)
-                    if reg_res.ok and reg_res.session:
-                        st.session_state["supabase_session"] = reg_res.session
-                        fresh_state = fallback_template
-                        fresh_state["preferences"]["ui_language"] = ui_lang
-                        st.session_state["cloud_state"] = fresh_state
-                        sb_client.save_user_progress(reg_res.session, fresh_state)
-                        st.rerun()
-                    elif reg_res.ok and reg_res.needs_email_confirmation:
-                        st.success(reg_res.message)
+                if st.form_submit_button("Kayıt Ol", type="primary", width="stretch"):
+                    clean_up_email = (up_email or "").strip()
+                    if not clean_up_email or not up_pass:
+                        st.error("Lütfen e-posta ve şifre alanlarını doldurun.")
+                    elif not is_valid_email(clean_up_email):
+                        st.error("Lütfen geçerli bir e-posta adresi girin (ör. adiniz@ornek.com).")
+                    elif len(up_pass) < 6:
+                        st.error("Şifre en az 6 karakter olmalıdır.")
                     else:
-                        st.error(reg_res.message)
-
-    lang_cols = st.columns([1.5, 1, 1, 1.5])
-    with lang_cols[1]:
-        if st.button("TR", key="auth_lang_tr", width="stretch"):
-            st.session_state["auth_ui_lang"] = "tr"
-            st.rerun()
-    with lang_cols[2]:
-        if st.button("EN", key="auth_lang_en", width="stretch"):
-            st.session_state["auth_ui_lang"] = "en"
-            st.rerun()
+                        reg_res = sb_client.sign_up(clean_up_email, up_pass, ui_lang=ui_lang)
+                        if reg_res.ok and reg_res.session:
+                            st.session_state["supabase_session"] = reg_res.session
+                            fresh_state = fallback_template
+                            fresh_state["preferences"]["ui_language"] = ui_lang
+                            st.session_state["cloud_state"] = fresh_state
+                            sb_client.save_user_progress(reg_res.session, fresh_state)
+                            st.rerun()
+                        elif reg_res.ok and reg_res.needs_email_confirmation:
+                            st.success(reg_res.message)
+                        else:
+                            st.error(reg_res.message)
 
 
 # ----------------------------------------------------------------------
@@ -2174,6 +2332,14 @@ def main() -> None:
 
     sb_config = SupabaseConfig.from_env_or_secrets(secret_getter=_safe_app_secret)
     sb_client = SupabaseSyncClient(sb_config)
+
+    # Automatic password reset route when arriving via email recovery link
+    reset_mode = _qp_str("mode").lower() == "reset"
+    if _qp_str("code") or _qp_str("token_hash") or reset_mode:
+        apply_theme("light")
+        _render_password_reset_screen(sb_client)
+        return
+
     sb_session = st.session_state.get("supabase_session")
 
     base_reader = StudyHubStorage(BASE_DIR)
