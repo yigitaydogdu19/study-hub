@@ -93,6 +93,7 @@ def normalize_card_progress(raw: dict[str, Any] | None) -> dict[str, Any]:
             "easy_count": 0,
             "streak": 0,
             "last_reviewed_at": "",
+            "mnemonic": "",
         }
 
     raw_rating = str(raw.get("rating") or raw.get("last_rating") or "").strip().lower()
@@ -173,6 +174,7 @@ def normalize_card_progress(raw: dict[str, Any] | None) -> dict[str, Any]:
         "easy_count": easy_count,
         "streak": streak,
         "last_reviewed_at": str(raw.get("last_reviewed_at") or "").strip(),
+        "mnemonic": str(raw.get("mnemonic") or "").strip(),
     }
 
 
@@ -272,6 +274,7 @@ def compute_sm2(
         "easy_count": easy_count,
         "streak": streak,
         "last_reviewed_at": now_iso,
+        "mnemonic": str(prev.get("mnemonic") or "").strip(),
     }
 
 
@@ -639,4 +642,143 @@ def build_quiz_question(
         "correct_index": correct_index,
         "pos": str(card.get("pos") or ""),
         "level": card_level,
+    }
+
+
+def build_cloze_prompt(card: dict[str, Any]) -> dict[str, Any]:
+    """Build a Cloze (fill-in-the-blank) item hiding the target word with `_____`."""
+    raw_term = str(card.get("term") or "").strip()
+    meaning_tr = str(card.get("meaning_tr") or "").strip()
+    meaning_en = str(card.get("meaning") or "").strip()
+    details = extract_card_details(card)
+
+    chosen_sentence = ""
+    expected_surface = raw_term
+    masked_sentence = ""
+
+    if raw_term:
+        pattern = re.compile(rf"\b({re.escape(raw_term)}\w*)\b", flags=re.IGNORECASE)
+        for ex in details["examples"]:
+            m = pattern.search(ex)
+            if m:
+                chosen_sentence = ex
+                expected_surface = m.group(1)
+                masked_sentence = pattern.sub("_____", ex)
+                break
+
+    if not masked_sentence:
+        # Clean contextual fallback when the example sentence doesn't contain the exact word
+        if meaning_en:
+            chosen_sentence = f"The word '{raw_term}' means: {meaning_en}"
+            masked_sentence = f"_____ ({meaning_en})"
+        elif meaning_tr:
+            chosen_sentence = f"'{raw_term}' kelimesinin anlamı: {meaning_tr}"
+            masked_sentence = f"_____ ({meaning_tr})"
+        else:
+            chosen_sentence = raw_term
+            masked_sentence = "_____"
+        expected_surface = raw_term
+
+    return {
+        "card_id": card.get("id"),
+        "masked_sentence": masked_sentence,
+        "full_sentence": chosen_sentence,
+        "expected_base": raw_term,
+        "expected_surface": expected_surface,
+        "hint_tr": meaning_tr,
+        "hint_en": meaning_en,
+        "pos": str(card.get("pos") or ""),
+        "level": str(card.get("level") or "B1"),
+    }
+
+
+def check_cloze_answer(typed: str, cloze_data: dict[str, Any]) -> dict[str, Any]:
+    """Accept either the base lemma or exact inflected surface word; return colored diff."""
+    raw_typed = str(typed or "").strip()
+    base = str(cloze_data.get("expected_base") or "").strip()
+    surface = str(cloze_data.get("expected_surface") or base).strip()
+
+    norm_typed = re.sub(r"\s+", " ", raw_typed).lower()
+    if base and norm_typed == re.sub(r"\s+", " ", base).lower():
+        res = diff_typed_answer(raw_typed, base)
+        res["matched_target"] = base
+        return res
+    if surface and norm_typed == re.sub(r"\s+", " ", surface).lower():
+        res = diff_typed_answer(raw_typed, surface)
+        res["matched_target"] = surface
+        return res
+
+    # Pick whichever target is closer for the character-level diff
+    diff_base = diff_typed_answer(raw_typed, base or surface)
+    diff_surf = diff_typed_answer(raw_typed, surface or base)
+    chosen = diff_surf if diff_surf["similarity"] > diff_base["similarity"] else diff_base
+    chosen["matched_target"] = chosen["expected"]
+    return chosen
+
+
+def apply_daily_limits(
+    session_cards: list[dict[str, Any]],
+    progress_map: dict[str, dict[str, Any]] | None,
+    study_stats: dict[str, Any] | None,
+    daily_new_limit: int = 20,
+    daily_review_limit: int = 100,
+    enforce: bool = True,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Cap today's new and review cards to prevent backlog overwhelm (prioritizing due/reviews)."""
+    ts = _utc_now(now)
+    today_key = ts.date().isoformat()
+    pmap = progress_map or {}
+    stats = study_stats if isinstance(study_stats, dict) else {}
+    breakdown = stats.get("daily_breakdown") if isinstance(stats.get("daily_breakdown"), dict) else {}
+    today_entry = breakdown.get(today_key) if isinstance(breakdown.get(today_key), dict) else {}
+
+    today_new_done = max(0, int(today_entry.get("new") or 0))
+    today_review_done = max(0, int(today_entry.get("review") or 0))
+    safe_new_lim = max(0, int(daily_new_limit))
+    safe_rev_lim = max(0, int(daily_review_limit))
+
+    new_remaining = max(0, safe_new_lim - today_new_done)
+    review_remaining = max(0, safe_rev_lim - today_review_done)
+
+    if not enforce:
+        return {
+            "cards": list(session_cards),
+            "new_remaining": new_remaining,
+            "review_remaining": review_remaining,
+            "today_new_done": today_new_done,
+            "today_review_done": today_review_done,
+            "capped_new": 0,
+            "capped_review": 0,
+            "limit_reached": False,
+        }
+
+    review_cards: list[dict[str, Any]] = []
+    new_cards: list[dict[str, Any]] = []
+    for card in session_cards:
+        rec = pmap.get(card.get("id"))
+        norm = normalize_card_progress(rec)
+        if norm["status"] == "new":
+            new_cards.append(card)
+        else:
+            review_cards.append(card)
+
+    allowed_reviews = review_cards[:review_remaining] if review_remaining > 0 else []
+    allowed_new = new_cards[:new_remaining] if new_remaining > 0 else []
+    capped_review = max(0, len(review_cards) - len(allowed_reviews))
+    capped_new = max(0, len(new_cards) - len(allowed_new))
+
+    # Prioritize reviews/due cards first, then today's new cards
+    limited = allowed_reviews + allowed_new
+    limit_reached = bool(session_cards) and len(limited) == 0 and (capped_new > 0 or capped_review > 0)
+
+    return {
+        "cards": limited,
+        "new_remaining": new_remaining,
+        "review_remaining": review_remaining,
+        "today_new_done": today_new_done,
+        "today_review_done": today_review_done,
+        "capped_new": capped_new,
+        "capped_review": capped_review,
+        "limit_reached": limit_reached,
     }

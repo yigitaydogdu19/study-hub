@@ -357,6 +357,21 @@ class StudyHubStorage:
         if not isinstance(prefs.get("speech_rate"), (int, float)):
             prefs["speech_rate"] = 1.0
             changed = True
+        if prefs.get("study_direction") not in ("en_to_tr", "tr_to_en"):
+            prefs["study_direction"] = "en_to_tr"
+            changed = True
+        if not isinstance(prefs.get("autoplay_audio"), bool):
+            prefs["autoplay_audio"] = False
+            changed = True
+        if not isinstance(prefs.get("daily_new_limit"), (int, float)):
+            prefs["daily_new_limit"] = 20
+            changed = True
+        if not isinstance(prefs.get("daily_review_limit"), (int, float)):
+            prefs["daily_review_limit"] = 100
+            changed = True
+        if not isinstance(prefs.get("enforce_daily_limits"), bool):
+            prefs["enforce_daily_limits"] = True
+            changed = True
 
         ai_prefs = prefs.get("ai")
         if not isinstance(ai_prefs, dict):
@@ -440,7 +455,7 @@ class StudyHubStorage:
 
         study_stats = state.get("study_stats")
         if not isinstance(study_stats, dict):
-            state["study_stats"] = {"daily_goal": 30, "daily_log": {}}
+            state["study_stats"] = {"daily_goal": 30, "daily_log": {}, "daily_breakdown": {}}
             changed = True
         else:
             if not isinstance(study_stats.get("daily_goal"), (int, float)):
@@ -449,6 +464,13 @@ class StudyHubStorage:
             if not isinstance(study_stats.get("daily_log"), dict):
                 study_stats["daily_log"] = {}
                 changed = True
+            if not isinstance(study_stats.get("daily_breakdown"), dict):
+                study_stats["daily_breakdown"] = {}
+                changed = True
+
+        if not isinstance(state.get("active_session"), dict):
+            state["active_session"] = {}
+            changed = True
 
         return state, changed, bumped_version
 
@@ -505,6 +527,7 @@ class StudyHubStorage:
         review_queue: list[str] = bucket["review_queue"]
 
         prev = progress_map.get(card_id)
+        was_new = normalize_card_progress(prev)["status"] == "new"
         record = compute_sm2(prev, rating_norm)
 
         if rating_norm in ("again", "hard"):
@@ -516,17 +539,55 @@ class StudyHubStorage:
 
         progress_map[card_id] = record
         if increment_daily:
-            self._bump_daily_log(state, delta=1)
+            self._bump_daily_log(state, delta=1, kind="new" if was_new else "review")
         self.save_state(state)
         return record
 
-    def _bump_daily_log(self, state: dict[str, Any], delta: int = 1, day_iso: str | None = None) -> int:
-        stats = state.setdefault("study_stats", {"daily_goal": 30, "daily_log": {}})
+    def _bump_daily_log(
+        self,
+        state: dict[str, Any],
+        delta: int = 1,
+        day_iso: str | None = None,
+        kind: str = "",
+    ) -> int:
+        stats = state.setdefault("study_stats", {"daily_goal": 30, "daily_log": {}, "daily_breakdown": {}})
         daily_log = stats.setdefault("daily_log", {})
         key = day_iso or datetime.now(timezone.utc).date().isoformat()
         new_val = max(0, int(daily_log.get(key) or 0) + int(delta))
         daily_log[key] = new_val
+        if kind in ("new", "review"):
+            breakdown = stats.setdefault("daily_breakdown", {})
+            entry = breakdown.setdefault(key, {"new": 0, "review": 0})
+            if not isinstance(entry, dict):
+                entry = {"new": 0, "review": 0}
+                breakdown[key] = entry
+            entry[kind] = max(0, int(entry.get(kind) or 0) + int(delta))
         return new_val
+
+    def save_card_mnemonic(
+        self,
+        state: dict[str, Any],
+        namespace_kind: str,
+        namespace_key: str,
+        card_id: str,
+        mnemonic: str,
+    ) -> dict[str, Any]:
+        """Save a user-private personal note/mnemonic without altering SM-2 schedule fields."""
+        bucket = self.ensure_namespace(state, namespace_kind, namespace_key)
+        progress_map: dict[str, dict[str, Any]] = bucket["progress"]
+        norm = normalize_card_progress(progress_map.get(card_id))
+        norm["mnemonic"] = str(mnemonic or "").strip()
+        progress_map[card_id] = norm
+        self.save_state(state)
+        return norm
+
+    def save_active_session(self, state: dict[str, Any], session_payload: dict[str, Any]) -> None:
+        """Persist today's active study checkpoint so refreshes/disconnects resume seamlessly."""
+        clean = dict(session_payload)
+        clean["date"] = str(clean.get("date") or datetime.now(timezone.utc).date().isoformat())
+        clean["updated_at"] = utc_now_iso()
+        state["active_session"] = clean
+        self.save_state(state)
 
     def increment_daily_study(self, state: dict[str, Any], delta: int = 1) -> int:
         """Increment today's completed study counter and persist state."""
@@ -560,9 +621,12 @@ class StudyHubStorage:
 
         day_iso = snapshot.get("day_iso")
         if day_iso and "prev_daily_count" in snapshot:
-            stats = state.setdefault("study_stats", {"daily_goal": 30, "daily_log": {}})
+            stats = state.setdefault("study_stats", {"daily_goal": 30, "daily_log": {}, "daily_breakdown": {}})
             daily_log = stats.setdefault("daily_log", {})
             daily_log[str(day_iso)] = max(0, int(snapshot["prev_daily_count"] or 0))
+            if "prev_daily_breakdown" in snapshot and isinstance(snapshot["prev_daily_breakdown"], dict):
+                breakdown = stats.setdefault("daily_breakdown", {})
+                breakdown[str(day_iso)] = copy.deepcopy(snapshot["prev_daily_breakdown"])
 
         self.save_state(state)
 

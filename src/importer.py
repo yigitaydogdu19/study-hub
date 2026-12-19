@@ -192,6 +192,111 @@ def parse_vocab_lines(
     return ParseResult(rows=rows, errors=errors)
 
 
+def parse_vocab_tsv(
+    tsv_text: str,
+    default_language: str = "en",
+    default_level: str = "B1",
+    default_group: str = "daily_spoken",
+    default_pos: str = "unspecified",
+) -> ParseResult:
+    """Parse Quizlet/Anki compatible TSV (with or without header row)."""
+    rows: list[dict[str, Any]] = []
+    errors: list[str] = []
+    cleaned = tsv_text.lstrip("\ufeff").strip()
+    if not cleaned:
+        return ParseResult(rows=[], errors=["TSV içeriği boş."])
+
+    lines = [ln for ln in cleaned.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if not lines:
+        return ParseResult(rows=[], errors=["TSV içinde geçerli satır bulunamadı."])
+
+    first_cells = [c.strip().lower() for c in lines[0].split("\t")]
+    header_tokens = {"term", "word", "front", "meaning", "definition", "back", "meaning_tr", "level", "pos", "example"}
+    has_header = bool(set(first_cells) & header_tokens) and len(lines) >= 2
+
+    if has_header:
+        reader = csv.DictReader(io.StringIO("\n".join(lines)), delimiter="\t")
+        for line_num, raw_row in enumerate(reader, start=2):
+            norm_keys = {
+                (k.strip().lower() if k else ""): (v.strip() if isinstance(v, str) else v)
+                for k, v in raw_row.items()
+            }
+            if "front" in norm_keys and "term" not in norm_keys:
+                norm_keys["term"] = norm_keys["front"]
+            if "back" in norm_keys and "meaning" not in norm_keys:
+                norm_keys["meaning"] = norm_keys["back"]
+            if not any(norm_keys.values()):
+                continue
+            norm_keys.setdefault("language", default_language)
+            norm_keys.setdefault("level", default_level)
+            norm_keys.setdefault("group", default_group)
+            norm_keys.setdefault("pos", default_pos)
+            entry, err = normalize_vocab_entry(norm_keys, default_language=default_language)
+            if err or not entry:
+                errors.append(f"TSV satır {line_num}: {err}")
+                continue
+            rows.append(entry)
+        return ParseResult(rows=rows, errors=errors)
+
+    # Headerless Quizlet/Anki format: `term<TAB>definition[<TAB>example]`
+    for line_num, raw_line in enumerate(lines, start=1):
+        parts = [p.strip() for p in raw_line.split("\t")]
+        if len(parts) < 2 or not parts[0] or not parts[1]:
+            errors.append(f"TSV satır {line_num}: Terim ve anlam sekmeyle (Tab) ayrılmalıdır.")
+            continue
+        term_val = parts[0]
+        def_val = parts[1]
+        ex_val = parts[2] if len(parts) > 2 else ""
+        tr_val = ""
+        en_val = def_val
+        if " — " in def_val:
+            first_seg, rest = def_val.split(" — ", 1)
+            tr_val = first_seg.strip()
+            if "Ex:" in rest:
+                en_part, ex_part = rest.split("Ex:", 1)
+                en_val = en_part.strip(" —")
+                if not ex_val:
+                    ex_val = ex_part.strip()
+            else:
+                en_val = rest.strip()
+        elif any(ch in def_val for ch in "ğüşıöçĞÜŞİÖÇ"):
+            tr_val = def_val
+
+        candidate: dict[str, Any] = {
+            "term": term_val,
+            "meaning": en_val or tr_val,
+            "meaning_tr": tr_val,
+            "example": ex_val,
+            "level": default_level,
+            "group": default_group,
+            "pos": default_pos,
+            "language": default_language,
+        }
+        entry, err = normalize_vocab_entry(candidate, default_language=default_language)
+        if err or not entry:
+            errors.append(f"TSV satır {line_num}: {err}")
+            continue
+        rows.append(entry)
+
+    return ParseResult(rows=rows, errors=errors)
+
+
+def parse_deck_upload(
+    filename: str,
+    raw_text: str,
+    default_language: str = "en",
+    default_level: str = "B1",
+    default_group: str = "daily_spoken",
+    default_pos: str = "unspecified",
+) -> ParseResult:
+    """Auto-route uploaded Quizlet/Anki deck files (.tsv/.csv/.txt) to the right parser."""
+    ext = (filename or "").lower().rsplit(".", 1)[-1] if "." in (filename or "") else ""
+    sample_line = next((ln for ln in (raw_text or "").splitlines() if ln.strip()), "")
+    if ext == "tsv" or ("\t" in sample_line and ext != "csv"):
+        return parse_vocab_tsv(raw_text, default_language, default_level, default_group, default_pos)
+    return parse_vocab_csv(raw_text, default_language, default_level, default_group, default_pos)
+
+
 # ------------------------------------------------------------------
 # Isolated Course Card Importers
 # ------------------------------------------------------------------

@@ -17,9 +17,11 @@ from src.ai_assistant import (
 )
 from src.importer import (
     export_vocab_to_quizlet_tsv,
+    parse_deck_upload,
     parse_vocab_csv,
     parse_vocab_json,
     parse_vocab_lines,
+    parse_vocab_tsv,
 )
 from src.scaffold import scaffold_course, scaffold_language
 from src.storage import StudyHubStorage
@@ -29,7 +31,10 @@ from unittest.mock import MagicMock, patch
 from src.srs import (
     DEFAULT_EASE_FACTOR,
     MIN_EASE_FACTOR,
+    apply_daily_limits,
+    build_cloze_prompt,
     build_quiz_question,
+    check_cloze_answer,
     compute_sm2,
     compute_study_analytics,
     count_study_buckets,
@@ -567,6 +572,102 @@ class TestStudyHubCore(unittest.TestCase):
         self.assertEqual(stored["ease_factor"], 2.65)
         self.assertEqual(stored["status"], "reviewing")
         self.assertEqual(stored["rating"], "easy")
+
+    def test_advanced_seven_features_cloze_limits_mnemonic_resume_and_tsv(self) -> None:
+        # 1. Cloze prompt masking & inflected surface word check
+        card = {
+            "id": "en:allocate:verb",
+            "term": "allocate",
+            "level": "B2",
+            "pos": "verb",
+            "meaning": "to distribute resources",
+            "meaning_tr": "tahsis etmek",
+            "example": "They allocated more funds to education.",
+        }
+        cloze = build_cloze_prompt(card)
+        self.assertIn("_____", cloze["masked_sentence"])
+        self.assertEqual(cloze["expected_surface"], "allocated")
+        self.assertTrue(check_cloze_answer("allocate", cloze)["is_correct"])
+        self.assertTrue(check_cloze_answer("ALLOCATED", cloze)["is_correct"])
+        wrong_c = check_cloze_answer("allocat", cloze)
+        self.assertFalse(wrong_c["is_correct"])
+        self.assertIn("sh-diff-", wrong_c["expected_html"])
+
+        # Fallback cloze when example doesn't include term
+        fb = build_cloze_prompt({"id": "x", "term": "resilient", "meaning": "able to recover"})
+        self.assertIn("_____", fb["masked_sentence"])
+
+        # 2. Personal mnemonic preserved across SM-2 ratings & synced
+        state = self.storage.load_state("en")
+        m_rec = self.storage.save_card_mnemonic(state, "vocab", "en", "en:allocate:verb", "al-loka-te = yer ayırmak")
+        self.assertEqual(m_rec["mnemonic"], "al-loka-te = yer ayırmak")
+        after_rate = self.storage.record_rating(state, "vocab", "en", "en:allocate:verb", "good")
+        self.assertEqual(after_rate["mnemonic"], "al-loka-te = yer ayırmak")
+
+        # Merge remote row with mnemonic
+        merge_card_progress_rows_into_state(
+            state,
+            [
+                {
+                    "namespace": "vocab.en",
+                    "card_id": "en:figure-out:phrasal-verb",
+                    "ease_factor": 2.5,
+                    "interval_days": 1,
+                    "repetitions": 1,
+                    "status": "reviewing",
+                    "mnemonic": "şekli çözmek",
+                    "last_rating": "good",
+                    "last_reviewed_at": "2026-12-19T12:00:00Z",
+                }
+            ],
+        )
+        self.assertEqual(
+            state["namespaces"]["vocab"]["en"]["progress"]["en:figure-out:phrasal-verb"]["mnemonic"],
+            "şekli çözmek",
+        )
+
+        # 3. Daily card limits (new vs review cap & priority)
+        now = datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc)
+        today_iso = now.date().isoformat()
+        pool = [
+            {"id": "new1"},
+            {"id": "new2"},
+            {"id": "rev1"},
+            {"id": "rev2"},
+        ]
+        pmap = {
+            "rev1": compute_sm2(None, "hard", now),
+            "rev2": compute_sm2(None, "good", now),
+        }
+        stats = {"daily_breakdown": {today_iso: {"new": 1, "review": 1}}}
+        lim = apply_daily_limits(pool, pmap, stats, daily_new_limit=2, daily_review_limit=2, enforce=True, now=now)
+        self.assertEqual(lim["new_remaining"], 1)
+        self.assertEqual(lim["review_remaining"], 1)
+        self.assertEqual([c["id"] for c in lim["cards"]], ["rev1", "new1"])
+        self.assertEqual(lim["capped_new"], 1)
+        self.assertEqual(lim["capped_review"], 1)
+
+        # 4. Active session checkpoint persistence
+        self.storage.save_active_session(
+            state,
+            {"date": today_iso, "study_mode": "all_vocab", "activity_mode": "cloze", "card_index": 3, "completed_count": 7, "total_count": 20},
+        )
+        reloaded = self.storage.load_state("en")
+        self.assertEqual(reloaded["active_session"]["completed_count"], 7)
+        self.assertEqual(reloaded["active_session"]["activity_mode"], "cloze")
+
+        # 5. Quizlet/Anki TSV & auto-detect deck upload parser
+        tsv_raw = "allocate\ttahsis etmek — to distribute — Ex: Allocate budget.\nresilient\tdayanıklı"
+        tsv_res = parse_vocab_tsv(tsv_raw)
+        self.assertEqual(len(tsv_res.rows), 2)
+        self.assertEqual(tsv_res.rows[0]["meaning_tr"], "tahsis etmek")
+        self.assertEqual(tsv_res.rows[0]["example"], "Allocate budget.")
+        self.assertEqual(tsv_res.rows[1]["meaning_tr"], "dayanıklı")
+
+        auto_csv = parse_deck_upload("my_deck.csv", "term,meaning\npragmatic,practical")
+        self.assertEqual(len(auto_csv.rows), 1)
+        auto_tsv = parse_deck_upload("quizlet.tsv", "coherent\ttutarlı")
+        self.assertEqual(len(auto_tsv.rows), 1)
 
 
 if __name__ == "__main__":

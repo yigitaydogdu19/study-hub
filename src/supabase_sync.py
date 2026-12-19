@@ -220,6 +220,7 @@ def merge_card_progress_rows_into_state(
                 "consecutive_again": int(row.get("consecutive_again") if row.get("consecutive_again") is not None else base["consecutive_again"]),
                 "is_leech": bool(row.get("is_leech", base["is_leech"])),
                 "status": str(row.get("status") or base["status"] or "new"),
+                "mnemonic": str(row.get("mnemonic") if row.get("mnemonic") is not None else base.get("mnemonic", "")).strip(),
                 "last_reviewed_at": str(row.get("last_reviewed_at") or base["last_reviewed_at"] or ""),
             }
         )
@@ -825,6 +826,7 @@ class SupabaseSyncClient:
             "consecutive_again": int(norm["consecutive_again"]),
             "is_leech": bool(norm["is_leech"]),
             "status": str(norm["status"] or "new"),
+            "mnemonic": str(norm.get("mnemonic") or "").strip(),
             "last_rating": str(norm["rating"] or "") or None,
             "last_reviewed_at": norm["last_reviewed_at"] or utc_now_iso(),
             "updated_at": utc_now_iso(),
@@ -905,7 +907,7 @@ class SupabaseSyncClient:
             "select": (
                 "namespace,card_id,ease_factor,interval_days,repetitions,"
                 "next_review_date,lapses,consecutive_again,is_leech,status,"
-                "last_rating,last_reviewed_at,updated_at"
+                "mnemonic,last_rating,last_reviewed_at,updated_at"
             ),
         }
         if namespace:

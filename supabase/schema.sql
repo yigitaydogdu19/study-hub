@@ -53,6 +53,7 @@ create table if not exists public.user_card_progress (
   consecutive_again integer not null default 0 check (consecutive_again >= 0),
   is_leech boolean not null default false,
   status text not null default 'new' check (status in ('new', 'learning', 'reviewing', 'mastered')),
+  mnemonic text not null default '',
   last_rating text,
   last_reviewed_at timestamptz,
   updated_at timestamptz not null default now(),

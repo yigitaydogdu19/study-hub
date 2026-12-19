@@ -85,9 +85,11 @@ from src.importer import (
     export_vocab_to_quizlet_tsv,
     parse_course_csv,
     parse_course_json,
+    parse_deck_upload,
     parse_vocab_csv,
     parse_vocab_json,
     parse_vocab_lines,
+    parse_vocab_tsv,
 )
 from src.scaffold import scaffold_course, scaffold_language
 from src.schemas import (
@@ -96,7 +98,10 @@ from src.schemas import (
     VOCAB_GROUPS,
 )
 from src.srs import (
+    apply_daily_limits,
+    build_cloze_prompt,
     build_quiz_question,
+    check_cloze_answer,
     compute_study_analytics,
     count_study_buckets,
     diff_typed_answer,
@@ -198,6 +203,10 @@ def _init_session_defaults() -> None:
         "typing_hint_shown": False,
         "quiz_state": {"score": 0, "answered": 0, "selected": None, "seed": 1},
         "quiz_direction": "en_to_tr",
+        "cloze_result": None,
+        "cloze_hint_shown": False,
+        "_session_hydrated": False,
+        "resume_notice": "",
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -266,7 +275,9 @@ def _record_card_rating_with_undo(
     prev_queue = list(bucket.get("review_queue") or [])
     day_iso = datetime.now(timezone.utc).date().isoformat()
     daily_log = (state.get("study_stats") or {}).get("daily_log") or {}
+    daily_bd = (state.get("study_stats") or {}).get("daily_breakdown") or {}
     prev_daily_count = int(daily_log.get(day_iso) or 0)
+    prev_daily_breakdown = _copy.deepcopy(daily_bd.get(day_iso) or {"new": 0, "review": 0})
     prev_requeue = list(st.session_state.get("session_requeue_ids") or [])
     prev_completed = int(st.session_state.get("session_completed_count") or 0)
     prev_idx = int(st.session_state.get("card_index") or 0)
@@ -280,6 +291,7 @@ def _record_card_rating_with_undo(
             "prev_queue": prev_queue,
             "day_iso": day_iso,
             "prev_daily_count": prev_daily_count,
+            "prev_daily_breakdown": prev_daily_breakdown,
             "prev_requeue": prev_requeue,
             "prev_completed": prev_completed,
             "prev_idx": prev_idx,
@@ -764,6 +776,34 @@ def _render_cloze_drills(
                 st.caption(item["example"])
 
 
+def _persist_resume_checkpoint(
+    storage: StudyHubStorage,
+    state: dict[str, Any],
+    lang_code: str,
+    study_mode: str,
+    activity_mode: str,
+    card_index: int,
+    card_id: str,
+    completed_count: int,
+    total_count: int,
+) -> None:
+    """Save today's study checkpoint so page refreshes or disconnects resume cleanly."""
+    storage.save_active_session(
+        state,
+        {
+            "date": datetime.now(timezone.utc).date().isoformat(),
+            "lang_code": lang_code,
+            "study_mode": study_mode,
+            "activity_mode": activity_mode,
+            "card_index": int(card_index),
+            "card_id": str(card_id or ""),
+            "completed_count": int(completed_count),
+            "total_count": int(total_count),
+            "requeue_ids": list(st.session_state.get("session_requeue_ids") or [])[:50],
+        },
+    )
+
+
 def _render_study_workspace(
     storage: StudyHubStorage,
     state: dict[str, Any],
@@ -816,11 +856,14 @@ def _render_study_workspace(
             key="study_mode",
         )
         current_rate = float(state["preferences"].get("speech_rate", 1.0))
+        speed_opts = [0.75, 1.0, 1.25]
+        snapped_rate = min(speed_opts, key=lambda x: abs(x - current_rate))
         speech_rate = st.select_slider(
             tr(ui_lang, "audio_speed"),
-            options=[0.6, 0.75, 0.85, 1.0, 1.15, 1.3, 1.45],
-            value=min([0.6, 0.75, 0.85, 1.0, 1.15, 1.3, 1.45], key=lambda x: abs(x - current_rate)),
-            format_func=lambda v: f"{v:.2f}×",
+            options=speed_opts,
+            value=snapped_rate,
+            format_func=lambda v: f"{v:.2f}×".replace(".00×", ".0×"),
+            key="study_speed_slider",
         )
         if abs(speech_rate - current_rate) > 1e-6:
             state["preferences"]["speech_rate"] = float(speech_rate)
@@ -872,6 +915,50 @@ def _render_study_workspace(
             else:
                 st.caption(f"Seçili kelime: **{selected_term}**")
 
+    # Resume-from-where-you-left-off notice
+    resume_msg = str(st.session_state.get("resume_notice") or "").strip()
+    if resume_msg:
+        res_cols = st.columns([4.2, 0.8], gap="small")
+        with res_cols[0]:
+            st.html(f'<div class="sh-resume-banner"><span>↻ {html.escape(resume_msg)}</span></div>')
+        with res_cols[1]:
+            if st.button("Kapat", key="btn_dismiss_resume", width="stretch"):
+                st.session_state["resume_notice"] = ""
+                st.rerun()
+
+    # Compact Direction (EN↔TR) & Autoplay quick-toggle row
+    prefs = state["preferences"]
+    cur_dir = str(prefs.get("study_direction") or "en_to_tr")
+    cur_autoplay = bool(prefs.get("autoplay_audio", False))
+    qs_cols = st.columns([1.35, 1.55, 1.1], gap="small")
+    with qs_cols[0]:
+        rev_on = st.toggle(
+            tr(ui_lang, "reverse_toggle_label"),
+            value=(cur_dir == "tr_to_en"),
+            key="toggle_reverse_dir",
+        )
+        new_dir = "tr_to_en" if rev_on else "en_to_tr"
+        if new_dir != cur_dir:
+            prefs["study_direction"] = new_dir
+            st.session_state["card_flipped"] = False
+            storage.save_state(state)
+            st.rerun()
+    with qs_cols[1]:
+        ap_on = st.toggle(
+            tr(ui_lang, "autoplay_toggle_label"),
+            value=cur_autoplay,
+            key="toggle_autoplay_audio",
+        )
+        if ap_on != cur_autoplay:
+            prefs["autoplay_audio"] = ap_on
+            storage.save_state(state)
+    with qs_cols[2]:
+        dir_label = "TR → EN (Ters)" if cur_dir == "tr_to_en" else "EN → TR (Standart)"
+        st.html(
+            f'<div class="sh-pill sh-pill-accent" style="width:100%;justify-content:center;padding:0.32rem;">'
+            f"{dir_label}</div>"
+        )
+
     # 3 Daily SM-2 Counters (+ Leech quick trigger if any)
     render_due_counter_strip(buckets, ui_lang=ui_lang)
     if leech_ids and study_mode != "leeches":
@@ -883,11 +970,11 @@ def _render_study_workspace(
             on_click=_jump_to_leeches,
         )
 
-    # Collapsible Motivation & Analytics Panel
+    # Collapsible Motivation, Analytics & Daily Card Limits Panel
     with st.expander(tr(ui_lang, "analytics_exp"), expanded=False):
         render_analytics_panel(analytics, ui_lang=ui_lang)
-        goal_cols = st.columns([1.2, 2.8])
-        with goal_cols[0]:
+        lim_cols = st.columns([1.2, 1.1, 1.1, 1.2], gap="small")
+        with lim_cols[0]:
             cur_goal = int((state.get("study_stats") or {}).get("daily_goal") or 30)
             new_goal = st.number_input(
                 tr(ui_lang, "daily_goal_label"),
@@ -898,7 +985,48 @@ def _render_study_workspace(
                 key="study_daily_goal_input",
             )
             if int(new_goal) != cur_goal:
-                state.setdefault("study_stats", {"daily_goal": 30, "daily_log": {}})["daily_goal"] = int(new_goal)
+                state.setdefault("study_stats", {"daily_goal": 30, "daily_log": {}, "daily_breakdown": {}})["daily_goal"] = int(new_goal)
+                storage.save_state(state)
+                st.rerun()
+        with lim_cols[1]:
+            cur_new_lim = int(prefs.get("daily_new_limit", 20))
+            new_lim_val = st.number_input(
+                tr(ui_lang, "limit_new_label"),
+                min_value=1,
+                max_value=200,
+                step=5,
+                value=max(1, min(200, cur_new_lim)),
+                key="input_daily_new_limit",
+            )
+            if int(new_lim_val) != cur_new_lim:
+                prefs["daily_new_limit"] = int(new_lim_val)
+                storage.save_state(state)
+                st.rerun()
+        with lim_cols[2]:
+            cur_rev_lim = int(prefs.get("daily_review_limit", 100))
+            rev_lim_val = st.number_input(
+                tr(ui_lang, "limit_review_label"),
+                min_value=5,
+                max_value=500,
+                step=10,
+                value=max(5, min(500, cur_rev_lim)),
+                key="input_daily_review_limit",
+            )
+            if int(rev_lim_val) != cur_rev_lim:
+                prefs["daily_review_limit"] = int(rev_lim_val)
+                storage.save_state(state)
+                st.rerun()
+        with lim_cols[3]:
+            st.html('<div class="sh-col-spacer" aria-hidden="true">&nbsp;</div>')
+            cur_enforce = bool(prefs.get("enforce_daily_limits", True))
+            enf_val = st.toggle(
+                "Limitleri Uygula",
+                value=cur_enforce,
+                key="toggle_enforce_limits",
+                help=tr(ui_lang, "limit_enforce_label"),
+            )
+            if enf_val != cur_enforce:
+                prefs["enforce_daily_limits"] = enf_val
                 storage.save_state(state)
                 st.rerun()
 
@@ -994,13 +1122,33 @@ def _render_study_workspace(
         session_cards = list(session_cards)
         rng.shuffle(session_cards)
 
+    # Daily card limits (yığılma önleyici) — skipped only when user searched a specific word
+    enforce_limits = bool(prefs.get("enforce_daily_limits", True)) and not bool(selected_term) and study_mode not in ("leeches", "review_queue")
+    lim_info = apply_daily_limits(
+        session_cards=session_cards,
+        progress_map=progress_map,
+        study_stats=state.get("study_stats"),
+        daily_new_limit=int(prefs.get("daily_new_limit", 20)),
+        daily_review_limit=int(prefs.get("daily_review_limit", 100)),
+        enforce=enforce_limits,
+    )
+    if enforce_limits:
+        session_cards = lim_info["cards"]
+
     # Append any cards marked 'Tekrar' in this session so they reappear at the end (<10 dk)
     requeue_ids = [cid for cid in (st.session_state.get("session_requeue_ids") or []) if cid in entries_by_id]
     if requeue_ids and not selected_term:
         session_cards = list(session_cards) + [entries_by_id[cid] for cid in requeue_ids]
 
     if not session_cards:
-        if study_mode == "review_queue":
+        if lim_info.get("limit_reached"):
+            st.success(
+                f"🎉 Bugünkü kart limitinize ulaştınız! "
+                f"(Yeni: {lim_info['today_new_done']}/{int(prefs.get('daily_new_limit', 20))} · "
+                f"Tekrar: {lim_info['today_review_done']}/{int(prefs.get('daily_review_limit', 100))}). "
+                "İsterseniz yukarıdaki 'Günlük Limitler' panelinden limiti artırabilir veya kapatabilirsiniz."
+            )
+        elif study_mode == "review_queue":
             st.success(tr(ui_lang, "queue_clear_msg"))
         elif study_mode == "leeches":
             st.success("Harika! Şu an zorlanılan (Leech) olarak işaretlenmiş kelime bulunmuyor.")
@@ -1008,31 +1156,50 @@ def _render_study_workspace(
             st.info(tr(ui_lang, "no_cards_match"))
         return
 
-    # 3-Mode Study Switcher (Quizlet + Anki Hybrid)
+    if enforce_limits:
+        st.html(
+            '<div class="sh-limit-row">'
+            f'<span class="sh-limit-chip">Yeni kalan: {lim_info["new_remaining"]} / {int(prefs.get("daily_new_limit", 20))}</span>'
+            f'<span class="sh-limit-chip">Tekrar kalan: {lim_info["review_remaining"]} / {int(prefs.get("daily_review_limit", 100))}</span>'
+            "</div>"
+        )
+
+    # 4-Mode Study Switcher (Quizlet + Anki Hybrid — mobile 2×2 friendly)
     act_mode = st.session_state.get("study_activity_mode", "flashcard")
-    if act_mode not in ("flashcard", "typing", "quiz"):
+    if act_mode not in ("flashcard", "typing", "quiz", "cloze"):
         act_mode = "flashcard"
-    mode_cols = st.columns(3, gap="small")
-    mode_defs = [
-        ("flashcard", tr(ui_lang, "mode_flashcard")),
-        ("typing", tr(ui_lang, "mode_typing")),
-        ("quiz", tr(ui_lang, "mode_quiz")),
-    ]
-    for col, (m_key, m_lbl) in zip(mode_cols, mode_defs):
-        with col:
-            if st.button(
-                m_lbl,
-                key=f"btn_mode_{m_key}",
-                type="primary" if act_mode == m_key else "secondary",
-                width="stretch",
-            ):
-                if act_mode != m_key:
-                    st.session_state["study_activity_mode"] = m_key
-                    st.session_state["card_flipped"] = False
-                    st.session_state["typing_result"] = None
-                    st.session_state["typing_hint_shown"] = False
-                    st.session_state["quiz_state"]["selected"] = None
-                    st.rerun()
+    with st.container(key="study_mode_bar"):
+        mode_cols = st.columns(4, gap="small")
+        mode_defs = [
+            ("flashcard", tr(ui_lang, "mode_flashcard")),
+            ("typing", tr(ui_lang, "mode_typing")),
+            ("quiz", tr(ui_lang, "mode_quiz")),
+            ("cloze", tr(ui_lang, "mode_cloze")),
+        ]
+        for col, (m_key, m_lbl) in zip(mode_cols, mode_defs):
+            with col:
+                if st.button(
+                    m_lbl,
+                    key=f"btn_mode_{m_key}",
+                    type="primary" if act_mode == m_key else "secondary",
+                    width="stretch",
+                ):
+                    if act_mode != m_key:
+                        st.session_state["study_activity_mode"] = m_key
+                        st.session_state["card_flipped"] = False
+                        st.session_state["typing_result"] = None
+                        st.session_state["typing_hint_shown"] = False
+                        st.session_state["cloze_result"] = None
+                        st.session_state["cloze_hint_shown"] = False
+                        st.session_state["quiz_state"]["selected"] = None
+                        _persist_resume_checkpoint(
+                            storage, state, lang_code, study_mode, m_key,
+                            int(st.session_state.get("card_index", 0)),
+                            "",
+                            int(st.session_state.get("session_completed_count") or 0),
+                            len(session_cards),
+                        )
+                        st.rerun()
 
     # Thin Session Progress Bar
     completed_n = int(st.session_state.get("session_completed_count") or 0)
@@ -1055,7 +1222,7 @@ def _render_study_workspace(
     speech_rate_val = float(state["preferences"].get("speech_rate", 1.0))
 
     # ------------------------------------------------------------------
-    # MODE 1: Klasik Kart (3D Flip + SM-2 4-Button Ratings + Undo)
+    # MODE 1: Klasik Kart (3D Flip + EN↔TR + SM-2 + Mnemonic + Undo)
     # ------------------------------------------------------------------
     if act_mode == "flashcard":
         render_vocab_flashcard(
@@ -1068,13 +1235,19 @@ def _render_study_workspace(
             ui_lang=ui_lang,
             speech_locale=speech_locale,
             speech_rate=speech_rate_val,
+            direction=cur_dir,
         )
 
         nav_cols = st.columns([1.05, 1.85, 1.05, 1.1, 1.35], gap="small")
         with nav_cols[0]:
             if st.button(tr(ui_lang, "prev_btn"), width="stretch", key="btn_prev_card"):
-                st.session_state["card_index"] = (idx - 1) % len(session_cards)
+                new_i = (idx - 1) % len(session_cards)
+                st.session_state["card_index"] = new_i
                 st.session_state["card_flipped"] = False
+                _persist_resume_checkpoint(
+                    storage, state, lang_code, study_mode, act_mode,
+                    new_i, session_cards[new_i]["id"], completed_n, len(session_cards),
+                )
                 st.rerun()
         with nav_cols[1]:
             flip_label = tr(ui_lang, "flip_hide") if flipped else tr(ui_lang, "flip_show")
@@ -1083,8 +1256,13 @@ def _render_study_workspace(
                 st.rerun()
         with nav_cols[2]:
             if st.button(tr(ui_lang, "next_btn"), width="stretch", key="btn_next_card"):
-                st.session_state["card_index"] = (idx + 1) % len(session_cards)
+                new_i = (idx + 1) % len(session_cards)
+                st.session_state["card_index"] = new_i
                 st.session_state["card_flipped"] = False
+                _persist_resume_checkpoint(
+                    storage, state, lang_code, study_mode, act_mode,
+                    new_i, session_cards[new_i]["id"], completed_n, len(session_cards),
+                )
                 st.rerun()
         with nav_cols[3]:
             undo_disabled = len(st.session_state.get("undo_stack") or []) == 0
@@ -1111,35 +1289,62 @@ def _render_study_workspace(
 
         if flipped:
             previews = preview_sm2_intervals(card_progress)
-            rate_cols = st.columns(4, gap="small")
-            rating_specs = [
-                ("again", f"1 · Tekrar ({previews['again']})", "btn_rate_again"),
-                ("hard", f"2 · Zor ({previews['hard']})", "btn_rate_hard"),
-                ("good", f"3 · İyi ({previews['good']})", "btn_rate_good"),
-                ("easy", f"4 · Kolay ({previews['easy']})", "btn_rate_easy"),
-            ]
-            for r_col, (r_val, r_lbl, r_key) in zip(rate_cols, rating_specs):
-                with r_col:
-                    if st.button(r_lbl, width="stretch", key=r_key):
-                        new_rec = _record_card_rating_with_undo(storage, state, lang_code, card["id"], r_val)
-                        rq = list(st.session_state.get("session_requeue_ids") or [])
-                        if r_val == "again":
-                            if card["id"] not in rq:
-                                rq.append(card["id"])
-                            if new_rec.get("is_leech"):
-                                st.toast("⚠ Bu kelime 'Zorlanılan (Leech)' olarak işaretlendi.")
-                        else:
-                            rq = [cid for cid in rq if cid != card["id"]]
-                            st.session_state["session_completed_count"] = completed_n + 1
-                        st.session_state["session_requeue_ids"] = rq
-                        if r_val in ("good", "easy") and study_mode == "review_queue":
-                            st.session_state["card_index"] = idx % max(1, len(session_cards))
-                        else:
-                            st.session_state["card_index"] = (idx + 1) % max(1, len(session_cards))
-                        st.session_state["card_flipped"] = False
+            with st.container(key="sm2_rate_bar"):
+                rate_cols = st.columns(4, gap="small")
+                rating_specs = [
+                    ("again", f"1 · Tekrar ({previews['again']})", "btn_rate_again"),
+                    ("hard", f"2 · Zor ({previews['hard']})", "btn_rate_hard"),
+                    ("good", f"3 · İyi ({previews['good']})", "btn_rate_good"),
+                    ("easy", f"4 · Kolay ({previews['easy']})", "btn_rate_easy"),
+                ]
+                for r_col, (r_val, r_lbl, r_key) in zip(rate_cols, rating_specs):
+                    with r_col:
+                        if st.button(r_lbl, width="stretch", key=r_key):
+                            new_rec = _record_card_rating_with_undo(storage, state, lang_code, card["id"], r_val)
+                            rq = list(st.session_state.get("session_requeue_ids") or [])
+                            new_completed = completed_n
+                            if r_val == "again":
+                                if card["id"] not in rq:
+                                    rq.append(card["id"])
+                                if new_rec.get("is_leech"):
+                                    st.toast("⚠ Bu kelime 'Zorlanılan (Leech)' olarak işaretlendi.")
+                            else:
+                                rq = [cid for cid in rq if cid != card["id"]]
+                                new_completed = completed_n + 1
+                                st.session_state["session_completed_count"] = new_completed
+                            st.session_state["session_requeue_ids"] = rq
+                            next_i = (
+                                idx % max(1, len(session_cards))
+                                if (r_val in ("good", "easy") and study_mode == "review_queue")
+                                else (idx + 1) % max(1, len(session_cards))
+                            )
+                            st.session_state["card_index"] = next_i
+                            st.session_state["card_flipped"] = False
+                            _persist_resume_checkpoint(
+                                storage, state, lang_code, study_mode, act_mode,
+                                next_i, card["id"], new_completed, len(session_cards),
+                            )
+                            st.rerun()
+
+            # Personal Mnemonic / Memory Note (stored privately in Supabase `user_card_progress.mnemonic`)
+            cur_mnemonic = str(normalize_card_progress(card_progress).get("mnemonic") or "")
+            with st.expander(tr(ui_lang, "mnemonic_heading"), expanded=bool(cur_mnemonic)):
+                with st.form(f"mnemonic_form_{card['id']}", border=False):
+                    note_val = st.text_area(
+                        "Kişisel Not",
+                        value=cur_mnemonic,
+                        height=78,
+                        placeholder=tr(ui_lang, "mnemonic_ph"),
+                        label_visibility="collapsed",
+                        key=f"mnemonic_txt_{card['id']}",
+                    )
+                    if st.form_submit_button(tr(ui_lang, "mnemonic_save_btn"), type="secondary", width="stretch"):
+                        updated_rec = storage.save_card_mnemonic(state, "vocab", lang_code, card["id"], note_val)
+                        _sync_card_progress_cloud(lang_code, card["id"], updated_rec)
+                        st.success(tr(ui_lang, "mnemonic_saved"))
                         st.rerun()
         else:
-            st.caption("Kartı çevirdiğinizde SM-2 değerlendirme butonları (1 Tekrar / 2 Zor / 3 İyi / 4 Kolay) açılır.")
+            st.caption("Kartı çevirdiğinizde SM-2 değerlendirme butonları (1 Tekrar / 2 Zor / 3 İyi / 4 Kolay) ve kişisel not alanı açılır.")
 
         render_speech_bar(
             term=card.get("term", ""),
@@ -1149,11 +1354,17 @@ def _render_study_workspace(
             theme_name=state["preferences"].get("theme", "dark"),
             ui_lang=ui_lang,
         )
+        should_autoplay = bool(prefs.get("autoplay_audio", False)) and (
+            (cur_dir == "en_to_tr" and not flipped) or (cur_dir == "tr_to_en" and flipped)
+        )
+        ap_key = f"{lang_code}:{card['id']}:{cur_dir}:{'back' if flipped else 'front'}:{idx}"
         mount_flashcard_interactions(
             term=card.get("term", ""),
             speech_locale=speech_locale,
             speech_rate=speech_rate_val,
             enable_shortcuts=True,
+            autoplay=should_autoplay,
+            autoplay_key=ap_key,
         )
 
     # ------------------------------------------------------------------
@@ -1193,7 +1404,15 @@ def _render_study_workspace(
             + "</div>"
         )
 
+        # Keep feedback pinned on the card the user just answered even if SM-2 re-prioritizes the list
         typing_res = st.session_state.get("typing_result")
+        if typing_res is not None and typing_res.get("card_id") in entries_by_id:
+            card = entries_by_id[typing_res["card_id"]]
+            tr_prompt = str(card.get("meaning_tr") or "").strip() or str(card.get("meaning") or "").strip()
+            en_hint = str(card.get("meaning") or "").strip()
+            expected_term = str(card.get("term") or "").strip()
+            details = extract_card_details(card)
+
         if typing_res is None or typing_res.get("card_id") != card["id"]:
             with st.form(f"typing_recall_form_{card['id']}", border=False):
                 user_typed = st.text_input(
@@ -1261,7 +1480,7 @@ def _render_study_workspace(
     # ------------------------------------------------------------------
     # MODE 3: Hızlı Test (4-Option Multiple Choice Quiz)
     # ------------------------------------------------------------------
-    else:
+    elif act_mode == "quiz":
         qs = st.session_state.get("quiz_state") or {"score": 0, "answered": 0, "selected": None, "seed": 1}
         q_top = st.columns([2.2, 1.2, 1.0], gap="small")
         with q_top[0]:
@@ -1318,12 +1537,18 @@ def _render_study_workspace(
                         is_right = o_idx == q_data["correct_index"]
                         qs["selected"] = o_idx
                         qs["answered"] = int(qs.get("answered", 0)) + 1
+                        new_completed = completed_n
                         if is_right:
                             qs["score"] = int(qs.get("score", 0)) + 1
-                            st.session_state["session_completed_count"] = completed_n + 1
+                            new_completed = completed_n + 1
+                            st.session_state["session_completed_count"] = new_completed
                         st.session_state["quiz_state"] = qs
                         _record_card_rating_with_undo(
                             storage, state, lang_code, card["id"], "good" if is_right else "again"
+                        )
+                        _persist_resume_checkpoint(
+                            storage, state, lang_code, study_mode, act_mode,
+                            idx, card["id"], new_completed, len(session_cards),
                         )
                         st.rerun()
                 else:
@@ -1353,6 +1578,123 @@ def _render_study_workspace(
 
         mount_flashcard_interactions(
             term=str(card.get("term") or ""),
+            speech_locale=speech_locale,
+            speech_rate=speech_rate_val,
+            enable_shortcuts=False,
+        )
+
+    # ------------------------------------------------------------------
+    # MODE 4: Boşluk Doldurma (Cloze — Fill in the Blank)
+    # ------------------------------------------------------------------
+    else:
+        cloze = build_cloze_prompt(card)
+        masked_html = html.escape(cloze["masked_sentence"]).replace(
+            "_____", '<span class="sh-cloze-blank">_____</span>'
+        )
+        safe_loc = html.escape(speech_locale)
+        rate_s = f"{speech_rate_val:.2f}"
+        expected_base = str(cloze["expected_base"] or "")
+
+        hint_block = ""
+        if st.session_state.get("cloze_hint_shown") and expected_base:
+            masked_word = expected_base[0] + " " + " ".join("_" for _ in expected_base[1:])
+            hint_block = f'<div class="sh-en-def-box" style="margin-top:0.45rem;"><strong>İlk Harf İpucu:</strong> <code>{html.escape(masked_word)}</code></div>'
+
+        st.html(
+            '<div class="sh-panel">'
+            '<div class="sh-card-top">'
+            '<div class="sh-pill-row">'
+            f'<span class="sh-pill sh-pill-accent">{html.escape(cloze["level"])}</span>'
+            f'<span class="sh-pill">Tür: {html.escape(cloze["pos"])}</span>'
+            f'<span class="sh-pill">🧩 Boşluk Doldurma</span>'
+            "</div>"
+            f'<div class="sh-counter">{idx + 1} / {len(session_cards)}</div>'
+            "</div>"
+            f'<div class="sh-cloze-sentence">{masked_html}</div>'
+            + (
+                f'<div class="sh-notes-text" style="text-align:center;"><strong>İpucu (Türkçe):</strong> {html.escape(cloze["hint_tr"])}</div>'
+                if cloze["hint_tr"]
+                else ""
+            )
+            + hint_block
+            + "</div>"
+        )
+
+        # Keep feedback pinned on the card the user just answered even if SM-2 re-prioritizes the list
+        cloze_res = st.session_state.get("cloze_result")
+        if cloze_res is not None and cloze_res.get("card_id") in entries_by_id:
+            card = entries_by_id[cloze_res["card_id"]]
+            cloze = build_cloze_prompt(card)
+            expected_base = str(cloze["expected_base"] or "")
+
+        if cloze_res is None or cloze_res.get("card_id") != card["id"]:
+            with st.form(f"cloze_mode_form_{card['id']}", border=False):
+                guess_val = st.text_input(
+                    "Boşluğa gelecek kelimeyi yazın",
+                    key=f"cloze_mode_input_{card['id']}",
+                    placeholder="Kelimeyi tahmin edip buraya yazın...",
+                )
+                c_btns = st.columns([1.4, 1.0, 1.0], gap="small")
+                with c_btns[0]:
+                    sub_c = st.form_submit_button("Kontrol Et", type="primary", width="stretch")
+                with c_btns[1]:
+                    hint_c = st.form_submit_button("💡 İlk Harf İpucu", width="stretch")
+                with c_btns[2]:
+                    show_c = st.form_submit_button("Cevabı Göster", width="stretch")
+
+                if hint_c:
+                    st.session_state["cloze_hint_shown"] = True
+                    st.rerun()
+                if show_c:
+                    diff_c = check_cloze_answer("", cloze)
+                    diff_c["card_id"] = card["id"]
+                    _record_card_rating_with_undo(storage, state, lang_code, card["id"], "again")
+                    st.session_state["cloze_result"] = diff_c
+                    st.rerun()
+                if sub_c:
+                    diff_c = check_cloze_answer(guess_val, cloze)
+                    diff_c["card_id"] = card["id"]
+                    new_completed = completed_n
+                    if diff_c["is_correct"]:
+                        new_completed = completed_n + 1
+                        st.session_state["session_completed_count"] = new_completed
+                    _record_card_rating_with_undo(
+                        storage, state, lang_code, card["id"], "good" if diff_c["is_correct"] else "again"
+                    )
+                    _persist_resume_checkpoint(
+                        storage, state, lang_code, study_mode, act_mode,
+                        idx, card["id"], new_completed, len(session_cards),
+                    )
+                    st.session_state["cloze_result"] = diff_c
+                    st.rerun()
+        else:
+            if cloze_res["is_correct"]:
+                st.success("✓ Harika! Boşluğu doğru doldurdunuz (SM-2: İyi).")
+            else:
+                st.error("✗ Doğru kelimeyle eşleşmedi (SM-2: Tekrar listesine eklendi).")
+
+            st.html(
+                '<div class="sh-diff-box">'
+                f'<div><small style="color:var(--sh-muted);">Sizin cevabınız:</small> {cloze_res["typed_html"]}</div>'
+                f'<div style="margin-top:0.25rem;"><small style="color:var(--sh-muted);">Doğru cevap:</small> {cloze_res["expected_html"]}</div>'
+                "</div>"
+            )
+            st.html(
+                '<div class="sh-example-box">'
+                '<div class="sh-example-row">'
+                f'<div class="sh-example-text">{highlight_term_html(cloze["full_sentence"], expected_base)}</div>'
+                f'<button type="button" class="sh-tts-btn sh-tts-mini" data-sh-speak="{html.escape(cloze["full_sentence"])}" '
+                f'data-sh-locale="{safe_loc}" data-sh-rate="{rate_s}" data-sh-no-flip="true">🔊</button>'
+                "</div></div>"
+            )
+            if st.button("Sonraki Kart →", type="primary", key="btn_cloze_next", width="stretch"):
+                st.session_state["card_index"] = (idx + 1) % len(session_cards)
+                st.session_state["cloze_result"] = None
+                st.session_state["cloze_hint_shown"] = False
+                st.rerun()
+
+        mount_flashcard_interactions(
+            term=expected_base,
             speech_locale=speech_locale,
             speech_rate=speech_rate_val,
             enable_shortcuts=False,
@@ -1645,7 +1987,7 @@ def _render_library_and_decks(
                     with st.expander(f"{deck['name']}  ·  {len(valid_members)}", expanded=False):
                         if deck.get("description"):
                             st.caption(deck["description"])
-                        action_cols = st.columns([1.4, 1.4, 1.1, 0.9])
+                        action_cols = st.columns([1.2, 1.2, 0.85, 0.85, 0.85])
                         with action_cols[0]:
                             if st.button(
                                 tr(ui_lang, "add_filtered_to_deck", n=len(filtered)),
@@ -1676,10 +2018,20 @@ def _render_library_and_decks(
                                 data=export_vocab_to_quizlet_tsv(deck_entries, include_example=True),
                                 file_name=f"{lang_code}_{did}_quizlet.tsv",
                                 mime="text/tab-separated-values",
-                                key=f"dl_deck_{did}",
+                                key=f"dl_deck_tsv_{did}",
                                 width="stretch",
                             )
                         with action_cols[3]:
+                            deck_entries = [e for e in entries if e["id"] in set(valid_members)]
+                            st.download_button(
+                                "⬇ CSV",
+                                data=entries_to_csv_string(deck_entries),
+                                file_name=f"{lang_code}_{did}.csv",
+                                mime="text/csv",
+                                key=f"dl_deck_csv_{did}",
+                                width="stretch",
+                            )
+                        with action_cols[4]:
                             if st.button(tr(ui_lang, "delete_deck_btn"), key=f"del_deck_{did}", width="stretch"):
                                 storage.delete_deck(state, "vocab", lang_code, did)
                                 st.rerun()
@@ -1705,6 +2057,56 @@ def _render_library_and_decks(
                     storage.set_card_decks(state, "vocab", lang_code, picked_card_id, new_dids)
                     st.success(tr(ui_lang, "updated_deck_members"))
                     st.rerun()
+
+        st.markdown("---")
+        with st.expander(f"📥 {tr(ui_lang, 'deck_import_heading')}", expanded=False):
+            imp_deck_name = st.text_input(
+                "Yeni Deste Adı",
+                placeholder="ör. Quizlet YDS Kelimelerim",
+                key="deck_import_name",
+            )
+            imp_file = st.file_uploader(
+                "TSV / CSV / TXT dosyası yükleyin",
+                type=["tsv", "csv", "txt"],
+                key="deck_import_uploader",
+            )
+            imp_raw_paste = st.text_area(
+                "Veya doğrudan TSV / CSV satırlarını yapıştırın (terim[TAB]anlam)",
+                height=110,
+                placeholder="allocate\tpaylaştırmak, tahsis etmek\nresilient\tdayanıklı, esnek",
+                key="deck_import_paste",
+            )
+            if st.button("Dosyadan Deste Oluştur", type="primary", key="btn_create_deck_from_upload", width="stretch"):
+                raw_txt = ""
+                fname = "pasted.tsv"
+                if imp_file is not None:
+                    fname = imp_file.name
+                    raw_txt = imp_file.getvalue().decode("utf-8", errors="replace")
+                elif imp_raw_paste.strip():
+                    raw_txt = imp_raw_paste
+                if not imp_deck_name.strip():
+                    st.error("Lütfen oluşturulacak deste için bir ad girin.")
+                elif not raw_txt.strip():
+                    st.error("Lütfen bir TSV/CSV dosyası yükleyin veya satır yapıştırın.")
+                else:
+                    parsed = parse_deck_upload(fname, raw_txt, default_language=lang_code)
+                    if parsed.errors:
+                        for err in parsed.errors[:5]:
+                            st.warning(err)
+                    if not parsed.rows:
+                        st.error("Geçerli kart satırı bulunamadı.")
+                    else:
+                        new_deck = storage.create_deck(
+                            state, "vocab", lang_code, imp_deck_name.strip(), "TSV/CSV içe aktarım", []
+                        )
+                        report = storage.merge_vocab_entries(
+                            lang_code, parsed.rows, state=state, target_deck_id=new_deck["id"]
+                        )
+                        st.success(
+                            f"'{new_deck['name']}' destesi oluşturuldu! "
+                            f"({report.added} yeni eklendi, {report.skipped_duplicates} mevcut kart bağlandı)."
+                        )
+                        st.rerun()
 
     with tab_export:
         export_keys = ["all_vocab", "filtered", "review_queue"] + [f"deck:{did}" for did in decks.keys()]
@@ -2856,6 +3258,32 @@ def main() -> None:
         st.session_state["cloud_state"] = raw_cloud
     state, _, _ = storage.migrate_state(raw_cloud, default_language=default_lang)
     st.session_state["cloud_state"] = state
+
+    # Auto-resume today's saved study session checkpoint from Supabase once per browser load
+    if not st.session_state.get("_session_hydrated"):
+        saved_sess = state.get("active_session") or {}
+        today_iso = datetime.now(timezone.utc).date().isoformat()
+        if isinstance(saved_sess, dict) and str(saved_sess.get("date") or "") == today_iso:
+            saved_mode = str(saved_sess.get("study_mode") or "")
+            saved_act = str(saved_sess.get("activity_mode") or "")
+            saved_idx = max(0, int(saved_sess.get("card_index") or 0))
+            saved_done = max(0, int(saved_sess.get("completed_count") or 0))
+            saved_total = max(0, int(saved_sess.get("total_count") or 0))
+            if saved_done > 0 or saved_idx > 0:
+                if saved_mode in STUDY_SCOPE_IDS:
+                    st.session_state["study_mode"] = saved_mode
+                if saved_act in ("flashcard", "typing", "quiz", "cloze"):
+                    st.session_state["study_activity_mode"] = saved_act
+                st.session_state["card_index"] = saved_idx
+                st.session_state["session_completed_count"] = saved_done
+                if isinstance(saved_sess.get("requeue_ids"), list):
+                    st.session_state["session_requeue_ids"] = list(saved_sess["requeue_ids"])
+                rem = max(0, saved_total - saved_done) if saved_total > 0 else 0
+                st.session_state["resume_notice"] = (
+                    f"Kaldığınız yerden devam ediliyor — bugün {saved_done} kart tamamlandı"
+                    + (f", {rem} kart kaldı." if rem > 0 else ".")
+                )
+        st.session_state["_session_hydrated"] = True
 
     active_lang = state["preferences"].get("active_language", default_lang)
     if active_lang not in languages:

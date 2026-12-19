@@ -1494,10 +1494,113 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         color: var(--sh-accent-text);
       }}
 
+      /* Mnemonic, Cloze, Resume Banner & Limit Chips */
+      .sh-mnemonic-box {{
+        margin-top: 0.52rem;
+        padding: 0.48rem 0.72rem;
+        border-left: 3px solid var(--sh-easy);
+        background: var(--sh-easy-soft);
+        border-radius: 0 8px 8px 0;
+        font-size: 0.88rem;
+        line-height: 1.42;
+        color: var(--sh-text);
+      }}
+      .sh-cloze-sentence {{
+        font-size: 1.2rem;
+        line-height: 1.55;
+        color: var(--sh-text);
+        text-align: center;
+        padding: 0.65rem 0.4rem;
+        font-weight: 500;
+      }}
+      .sh-cloze-blank {{
+        display: inline-block;
+        padding: 0.04rem 0.7rem;
+        margin: 0 0.14rem;
+        border-bottom: 2.5px solid var(--sh-accent);
+        background: var(--sh-accent-soft);
+        color: var(--sh-accent-text);
+        font-family: 'JetBrains Mono', monospace;
+        font-weight: 700;
+        border-radius: 4px 4px 0 0;
+      }}
+      .sh-resume-banner {{
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        background: var(--sh-easy-soft);
+        border: 1px solid var(--sh-easy);
+        color: var(--sh-text);
+        border-radius: 9px;
+        padding: 0.42rem 0.78rem;
+        font-size: 0.82rem;
+        font-weight: 500;
+        margin-bottom: 0.28rem;
+      }}
+      .sh-limit-row {{
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+        margin-top: 0.08rem;
+      }}
+      .sh-limit-chip {{
+        display: inline-flex;
+        align-items: center;
+        padding: 0.14rem 0.54rem;
+        border-radius: 999px;
+        font-size: 0.72rem;
+        font-weight: 600;
+        background: var(--sh-surface-alt);
+        border: 1px solid var(--sh-border);
+        color: var(--sh-muted);
+        font-variant-numeric: tabular-nums;
+      }}
+
       /* ================================================================
          MOBILE RESPONSIVE RULES (<= 768px) — Zero Horizontal Scroll
          ================================================================ */
       @media (max-width: 768px) {{
+        .st-key-sm2_rate_bar [data-testid="stHorizontalBlock"] {{
+          display: grid !important;
+          grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+          gap: 0.5rem !important;
+        }}
+        .st-key-sm2_rate_bar [data-testid="column"],
+        .st-key-sm2_rate_bar [data-testid="stColumn"] {{
+          width: 100% !important;
+          flex: none !important;
+          min-width: 0 !important;
+        }}
+        .st-key-sm2_rate_bar button {{
+          min-height: 54px !important;
+          font-size: 0.92rem !important;
+          font-weight: 700 !important;
+          padding: 0.62rem 0.5rem !important;
+          border-radius: 12px !important;
+          width: 100% !important;
+        }}
+        .st-key-study_mode_bar [data-testid="stHorizontalBlock"] {{
+          display: grid !important;
+          grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+          gap: 0.42rem !important;
+        }}
+        .st-key-study_mode_bar [data-testid="column"],
+        .st-key-study_mode_bar [data-testid="stColumn"] {{
+          width: 100% !important;
+          flex: none !important;
+          min-width: 0 !important;
+        }}
+        .st-key-study_mode_bar button {{
+          min-height: 44px !important;
+          font-size: 0.84rem !important;
+          width: 100% !important;
+        }}
+        .st-key-btn_flip_card button {{
+          min-height: 48px !important;
+          font-size: 0.94rem !important;
+        }}
         .sh-due-strip,
         .sh-due-strip.has-leech {{
           grid-template-columns: repeat(2, minmax(0, 1fr)) !important;

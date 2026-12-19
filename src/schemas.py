@@ -211,12 +211,19 @@ def default_state(default_language: str = "en") -> dict[str, Any]:
             "ui_language": "tr",
             "active_language": default_language,
             "speech_rate": 1.0,
+            "study_direction": "en_to_tr",
+            "autoplay_audio": False,
+            "daily_new_limit": 20,
+            "daily_review_limit": 100,
+            "enforce_daily_limits": True,
             "ai": dict(DEFAULT_AI_PREFERENCES),
         },
         "study_stats": {
             "daily_goal": 30,
             "daily_log": {},
+            "daily_breakdown": {},
         },
+        "active_session": {},
         "namespaces": {
             "vocab": {
                 default_language: default_namespace_bucket(),

@@ -227,8 +227,9 @@ def render_vocab_flashcard(
     ui_lang: str = "tr",
     speech_locale: str = "en-US",
     speech_rate: float = 1.0,
+    direction: str = "en_to_tr",
 ) -> None:
-    """Render a focused 3D-flippable vocabulary flashcard with inline TTS, IPA, hints, and rich back."""
+    """Render a focused 3D-flippable vocabulary flashcard supporting EN→TR & TR→EN plus personal mnemonics."""
     raw_term = str(card.get("term") or "")
     term = html.escape(raw_term)
     level = html.escape(str(card.get("level") or "B1"))
@@ -236,9 +237,12 @@ def render_vocab_flashcard(
     g_label = html.escape(i18n_group_label(ui_lang, group_key))
     pos = html.escape(str(card.get("pos") or "unspecified"))
     meaning_en = html.escape(str(card.get("meaning") or card.get("meaning_en") or ""))
-    meaning_tr = html.escape(str(card.get("meaning_tr") or ""))
+    raw_meaning_tr = str(card.get("meaning_tr") or "").strip()
+    meaning_tr = html.escape(raw_meaning_tr)
     safe_locale = html.escape(str(speech_locale or "en-US"))
     rate_str = f"{max(0.5, min(1.8, float(speech_rate or 1.0))):.2f}"
+    norm_prog = normalize_card_progress(progress_record)
+    mnemonic_text = html.escape(str(norm_prog.get("mnemonic") or "").strip())
 
     details = extract_card_details(card)
     ipa_html = f'<span class="sh-ipa-badge">{html.escape(details["ipa"])}</span>' if details["ipa"] else ""
@@ -255,28 +259,54 @@ def render_vocab_flashcard(
     if len(deck_names) > 3:
         deck_pills += f'<span class="sh-pill">+{len(deck_names) - 3}</span>'
 
+    dir_badge = "TR → EN" if direction == "tr_to_en" else "EN → TR"
+
     if not flipped:
-        hint_block = (
-            '<details class="sh-hint-box" data-sh-no-flip="true">'
-            f'<summary data-sh-no-flip="true">💡 {"İpucu / İngilizce Tanımı Göster" if ui_lang == "tr" else "Show Hint / English Definition"}</summary>'
-            f'<div class="sh-hint-body" data-sh-no-flip="true">{meaning_en}</div>'
-            "</details>"
-            if meaning_en
-            else ""
-        )
         flip_hint = (
             'Çevirmek için karta tıkla veya <span class="sh-kbd">Space</span> / <span class="sh-kbd">Enter</span> tuşuna bas'
             if ui_lang == "tr"
             else 'Click this card or press <span class="sh-kbd">Space</span> / <span class="sh-kbd">Enter</span> to flip'
         )
-        body_html = (
-            '<div class="sh-card-center">'
-            f'<div class="sh-term">{term}</div>'
-            f'<div class="sh-front-inline-row">{ipa_html}{word_tts_btn}</div>'
-            f"{hint_block}"
-            f'<div class="sh-flip-hint">{flip_hint}</div>'
-            "</div>"
-        )
+        if direction == "tr_to_en":
+            prompt_html = meaning_tr if meaning_tr else (meaning_en or term)
+            first_letter = (raw_term[0] + " " + " ".join("_" for _ in raw_term[1:])) if raw_term else ""
+            hint_lines = []
+            if meaning_en:
+                hint_lines.append(f"<div>{meaning_en}</div>")
+            if first_letter:
+                hint_lines.append(f'<div style="margin-top:0.25rem;"><strong>İlk Harf:</strong> <code>{html.escape(first_letter)}</code></div>')
+            hint_block = (
+                '<details class="sh-hint-box" data-sh-no-flip="true">'
+                '<summary data-sh-no-flip="true">💡 İpucu / İngilizce Tanımı Göster</summary>'
+                f'<div class="sh-hint-body" data-sh-no-flip="true">{"".join(hint_lines)}</div>'
+                "</details>"
+                if hint_lines
+                else ""
+            )
+            body_html = (
+                '<div class="sh-card-center">'
+                f'<div class="sh-term" style="font-size:1.7rem;">{prompt_html}</div>'
+                f"{hint_block}"
+                f'<div class="sh-flip-hint">{flip_hint}</div>'
+                "</div>"
+            )
+        else:
+            hint_block = (
+                '<details class="sh-hint-box" data-sh-no-flip="true">'
+                f'<summary data-sh-no-flip="true">💡 {"İpucu / İngilizce Tanımı Göster" if ui_lang == "tr" else "Show Hint / English Definition"}</summary>'
+                f'<div class="sh-hint-body" data-sh-no-flip="true">{meaning_en}</div>'
+                "</details>"
+                if meaning_en
+                else ""
+            )
+            body_html = (
+                '<div class="sh-card-center">'
+                f'<div class="sh-term">{term}</div>'
+                f'<div class="sh-front-inline-row">{ipa_html}{word_tts_btn}</div>'
+                f"{hint_block}"
+                f'<div class="sh-flip-hint">{flip_hint}</div>'
+                "</div>"
+            )
         face_cls = "sh-face-front"
     else:
         tr_heading = (
@@ -333,6 +363,15 @@ def render_vocab_flashcard(
             chips = "".join(f'<span class="sh-rel-chip">{html.escape(c)}</span>' for c in details["collocations"])
             rel_blocks.append(f'<div class="sh-section-label">YAYGIN KULLANIMLAR</div><div class="sh-rel-group">{chips}</div>')
 
+        mnemonic_block = (
+            '<div class="sh-mnemonic-box">'
+            '<div class="sh-section-label" style="margin-top:0;color:var(--sh-easy);">🧠 KİŞİSEL NOT / HAFIZA İPUCU</div>'
+            f'<div>{mnemonic_text}</div>'
+            "</div>"
+            if mnemonic_text
+            else ""
+        )
+
         rem_notes = html.escape(details["remaining_notes"])
         notes_block = (
             f'<div class="sh-section-label">{html.escape(tr(ui_lang, "fc_notes"))}</div>'
@@ -348,6 +387,7 @@ def render_vocab_flashcard(
             "</div>"
             f"{tr_heading}"
             f"{tr_expl_block}"
+            f"{mnemonic_block}"
             f"{en_def_block}"
             f"{example_block}"
             f'{"".join(rel_blocks)}'
@@ -370,6 +410,7 @@ def render_vocab_flashcard(
         f'<span class="sh-pill sh-pill-accent">{level}</span>'
         f'<span class="sh-pill">{g_label}</span>'
         f'<span class="sh-pill">{pos_prefix}: {pos}</span>'
+        f'<span class="sh-pill">{dir_badge}</span>'
         f"{_rating_badge_html(progress_record, ui_lang=ui_lang)}"
         "</div>"
         f'<div class="sh-counter">{position} / {total}</div>'
@@ -464,12 +505,16 @@ def mount_flashcard_interactions(
     speech_locale: str = "en-US",
     speech_rate: float = 1.0,
     enable_shortcuts: bool = True,
+    autoplay: bool = False,
+    autoplay_key: str = "",
 ) -> None:
-    """Attach deduplicated 3D flip click, inline TTS, and keyboard shortcuts (Space/Enter, 1-4, A, Z, arrows)."""
+    """Attach deduplicated 3D flip click, inline TTS, autoplay, and keyboard shortcuts."""
     safe_term = json.dumps(term or "").replace("</", "<\\/")
     safe_locale = json.dumps(speech_locale or "en-US").replace("</", "<\\/")
+    safe_ap_key = json.dumps(autoplay_key or "").replace("</", "<\\/")
     rate_val = max(0.5, min(1.8, float(speech_rate or 1.0)))
     sc_flag = "true" if enable_shortcuts else "false"
+    ap_flag = "true" if autoplay else "false"
     _embed_html(
         f"""
         <script>
@@ -480,6 +525,8 @@ def mount_flashcard_interactions(
           const CURRENT_LOCALE = {safe_locale};
           const CURRENT_RATE = {rate_val};
           const ENABLE_SC = {sc_flag};
+          const AUTOPLAY = {ap_flag};
+          const AUTOPLAY_KEY = {safe_ap_key};
 
           parentWin.__shSpeak = function(text, locale, rate) {{
             if (!text) return;
@@ -499,6 +546,11 @@ def mount_flashcard_interactions(
               synth.speak(utter);
             }} catch (err) {{}}
           }};
+
+          if (AUTOPLAY && CURRENT_TERM && AUTOPLAY_KEY && parentWin.__shLastAutoplayKey !== AUTOPLAY_KEY) {{
+            parentWin.__shLastAutoplayKey = AUTOPLAY_KEY;
+            setTimeout(() => parentWin.__shSpeak(CURRENT_TERM, CURRENT_LOCALE, CURRENT_RATE), 180);
+          }}
 
           function findByKey(keyCls) {{
             return doc.querySelector('.' + keyCls + ' button');
