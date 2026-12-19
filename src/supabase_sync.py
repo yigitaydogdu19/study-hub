@@ -731,6 +731,84 @@ class SupabaseSyncClient:
         except (requests.RequestException, OSError):
             pass
 
+    def set_session(self, access_token: str, refresh_token: str = "") -> SyncResult:
+        """Restore a Supabase session from persisted cookies, refreshing if the access token expired."""
+        if not self.config.configured:
+            return SyncResult(ok=False, message="Sistem bağlantısı henüz yapılandırılmamış.")
+        clean_at = str(access_token or "").strip()
+        clean_rt = str(refresh_token or "").strip()
+        if not clean_at and not clean_rt:
+            return SyncResult(ok=False, message="Kayıtlı oturum bulunamadı.")
+
+        # 1) Try validating existing access_token via GET /auth/v1/user
+        if clean_at:
+            try:
+                resp = requests.get(
+                    f"{self.config.url}/auth/v1/user",
+                    headers=self._base_headers(clean_at),
+                    timeout=self.config.timeout_seconds,
+                )
+                if resp.ok:
+                    user = resp.json() if resp.content else {}
+                    uid = str(user.get("id") or "")
+                    email = str(user.get("email") or "")
+                    if uid:
+                        return SyncResult(
+                            ok=True,
+                            session=SupabaseSession(
+                                user_id=uid,
+                                email=email,
+                                access_token=clean_at,
+                                refresh_token=clean_rt,
+                            ),
+                            data={"refreshed": False},
+                        )
+            except (requests.RequestException, ValueError, OSError):
+                pass
+
+        # 2) Fall back to rotating session via refresh_token
+        if clean_rt:
+            try:
+                r_resp = requests.post(
+                    f"{self.config.url}/auth/v1/token",
+                    params={"grant_type": "refresh_token"},
+                    headers=self._base_headers(),
+                    json={"refresh_token": clean_rt},
+                    timeout=self.config.timeout_seconds,
+                )
+                if r_resp.ok:
+                    body = r_resp.json() if r_resp.content else {}
+                    new_at = str(body.get("access_token") or "")
+                    new_rt = str(body.get("refresh_token") or clean_rt)
+                    user = body.get("user") if isinstance(body.get("user"), dict) else {}
+                    uid = str(user.get("id") or "")
+                    email = str(user.get("email") or "")
+                    if new_at and not uid:
+                        u_resp = requests.get(
+                            f"{self.config.url}/auth/v1/user",
+                            headers=self._base_headers(new_at),
+                            timeout=self.config.timeout_seconds,
+                        )
+                        if u_resp.ok:
+                            u_body = u_resp.json() if u_resp.content else {}
+                            uid = str(u_body.get("id") or "")
+                            email = str(u_body.get("email") or "")
+                    if new_at and uid:
+                        return SyncResult(
+                            ok=True,
+                            session=SupabaseSession(
+                                user_id=uid,
+                                email=email,
+                                access_token=new_at,
+                                refresh_token=new_rt,
+                            ),
+                            data={"refreshed": True},
+                        )
+            except (requests.RequestException, ValueError, OSError):
+                pass
+
+        return SyncResult(ok=False, message="Oturum süresi doldu.")
+
     def load_user_progress(self, session: SupabaseSession) -> SyncResult:
         """Fetch the authenticated user's row from `public.user_progress` under RLS."""
         if not self.config.configured:

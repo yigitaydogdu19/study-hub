@@ -228,6 +228,7 @@ def render_vocab_flashcard(
     speech_locale: str = "en-US",
     speech_rate: float = 1.0,
     direction: str = "en_to_tr",
+    example_seed: int | None = None,
 ) -> None:
     """Render a focused 3D-flippable vocabulary flashcard supporting EN→TR & TR→EN plus personal mnemonics."""
     raw_term = str(card.get("term") or "")
@@ -244,7 +245,7 @@ def render_vocab_flashcard(
     norm_prog = normalize_card_progress(progress_record)
     mnemonic_text = html.escape(str(norm_prog.get("mnemonic") or "").strip())
 
-    details = extract_card_details(card)
+    details = extract_card_details(card, seed=example_seed)
     ipa_html = f'<span class="sh-ipa-badge">{html.escape(details["ipa"])}</span>' if details["ipa"] else ""
     speak_word_lbl = "🔊 Dinle" if ui_lang == "tr" else "🔊 Listen"
     word_tts_btn = (
@@ -773,4 +774,310 @@ def render_speech_bar(
         </html>
         """,
         height=52,
+    )
+
+
+def render_activity_heatmap(heatmap_data: dict[str, Any]) -> None:
+    """Render a GitHub-style 90-day study intensity heatmap with Turkish tooltips."""
+    days = heatmap_data.get("days") or []
+    total_reviews = int(heatmap_data.get("total_reviews", 0))
+    active_days = int(heatmap_data.get("active_days", 0))
+    cells_html: list[str] = []
+    for d in days:
+        lv = max(0, min(4, int(d.get("level", 0))))
+        today_cls = " is-today" if d.get("is_today") else ""
+        cnt = int(d.get("count", 0))
+        lbl = html.escape(str(d.get("date_label") or d.get("iso") or ""))
+        title = f"{lbl}: {cnt} kart çalışıldı"
+        cells_html.append(f'<div class="sh-hm-cell sh-hm-lv{lv}{today_cls}" title="{title}"></div>')
+
+    st.html(
+        '<div class="sh-hm-wrap">'
+        '<div class="sh-hm-head">'
+        '<span><strong>Son 90 Günlük Çalışma Isı Haritası</strong></span>'
+        f'<span><strong>{total_reviews}</strong> toplam kart · <strong>{active_days}</strong> aktif gün</span>'
+        "</div>"
+        f'<div class="sh-hm-grid">{"".join(cells_html)}</div>'
+        '<div class="sh-hm-legend">'
+        '<span>Az</span>'
+        '<span class="sh-hm-cell sh-hm-lv0"></span>'
+        '<span class="sh-hm-cell sh-hm-lv1"></span>'
+        '<span class="sh-hm-cell sh-hm-lv2"></span>'
+        '<span class="sh-hm-cell sh-hm-lv3"></span>'
+        '<span class="sh-hm-cell sh-hm-lv4"></span>'
+        '<span>Çok</span>'
+        "</div>"
+        "</div>"
+    )
+
+
+def render_hands_free_player(
+    cards: list[dict[str, Any]],
+    speech_locale: str = "en-US",
+    speech_rate: float = 1.0,
+    pause_seconds: int = 3,
+    include_example: bool = False,
+    theme_name: str = "dark",
+) -> None:
+    """Render an offline Hands-Free (Yürüyüş) Audio Loop player via SpeechSynthesis."""
+    p = get_palette(theme_name)
+    payload_cards = [
+        {
+            "term": str(c.get("term") or "").strip(),
+            "tr": str(c.get("meaning_tr") or c.get("meaning") or "").strip(),
+            "example": str(c.get("example") or "").strip(),
+        }
+        for c in cards
+        if str(c.get("term") or "").strip()
+    ]
+    safe_cards = json.dumps(payload_cards, ensure_ascii=False).replace("</", "<\\/")
+    safe_locale = json.dumps(speech_locale or "en-US").replace("</", "<\\/")
+    rate_val = max(0.5, min(1.8, float(speech_rate or 1.0)))
+    pause_ms = max(1, min(15, int(pause_seconds or 3))) * 1000
+    inc_ex_js = "true" if include_example else "false"
+
+    _embed_html(
+        f"""
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <style>
+          * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: Inter, system-ui, sans-serif; }}
+          body {{ background: transparent; color: {p['text']}; }}
+          .wrap {{
+            background: {p['surface']};
+            border: 1px solid {p['border_strong']};
+            border-radius: 12px;
+            padding: 12px 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 9px;
+          }}
+          .top {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            font-size: 12px;
+            color: {p['text_muted']};
+          }}
+          .stage {{
+            background: {p['surface_alt']};
+            border: 1px solid {p['border']};
+            border-radius: 10px;
+            padding: 12px 14px;
+            text-align: center;
+            min-height: 82px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            gap: 4px;
+          }}
+          .term {{ font-size: 20px; font-weight: 700; color: {p['text']}; }}
+          .tr {{ font-size: 14px; font-weight: 600; color: {p['accent_text']}; min-height: 18px; }}
+          .bar-track {{
+            width: 100%; height: 5px; border-radius: 999px;
+            background: {p['surface_alt']}; overflow: hidden;
+            border: 1px solid {p['border']};
+          }}
+          .bar-fill {{
+            height: 100%; width: 0%;
+            background: {p['accent']};
+            transition: width 150ms linear;
+          }}
+          .controls {{
+            display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+          }}
+          button {{
+            background: {p['input_bg']};
+            color: {p['input_text']};
+            border: 1px solid {p['border_strong']};
+            border-radius: 8px;
+            padding: 6px 12px;
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+          }}
+          button.primary {{
+            background: {p['accent']};
+            color: #111827;
+            border-color: {p['accent']};
+          }}
+          label.loop {{
+            margin-left: auto;
+            font-size: 12px;
+            color: {p['text_muted']};
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            cursor: pointer;
+          }}
+        </style>
+        </head>
+        <body>
+          <div class="wrap">
+            <div class="top">
+              <span id="status">Hazır — Başlat'a dokunarak eller serbest dinleyin</span>
+              <span id="counter">0 / {len(payload_cards)}</span>
+            </div>
+            <div class="stage">
+              <div class="term" id="termTxt">—</div>
+              <div class="tr" id="trTxt">İngilizce → bekleme ({int(pause_seconds)} sn) → Türkçe</div>
+            </div>
+            <div class="bar-track"><div class="bar-fill" id="barFill"></div></div>
+            <div class="controls">
+              <button type="button" class="primary" id="btnStart">▶ Başlat</button>
+              <button type="button" id="btnPause">⏸ Duraklat</button>
+              <button type="button" id="btnNext">⏭ Sonraki</button>
+              <button type="button" id="btnStop">⏹ Durdur</button>
+              <label class="loop"><input type="checkbox" id="chkLoop" checked /> Döngü</label>
+            </div>
+          </div>
+          <script>
+            const CARDS = {safe_cards};
+            const LOCALE = {safe_locale};
+            const RATE = {rate_val};
+            const PAUSE_MS = {pause_ms};
+            const INC_EX = {inc_ex_js};
+
+            let idx = 0;
+            let running = false;
+            let paused = false;
+            let timer = null;
+            let tickTimer = null;
+
+            const statusEl = document.getElementById('status');
+            const counterEl = document.getElementById('counter');
+            const termEl = document.getElementById('termTxt');
+            const trEl = document.getElementById('trTxt');
+            const barEl = document.getElementById('barFill');
+            const chkLoop = document.getElementById('chkLoop');
+
+            function clearTimers() {{
+              if (timer) {{ clearTimeout(timer); timer = null; }}
+              if (tickTimer) {{ clearInterval(tickTimer); tickTimer = null; }}
+            }}
+
+            function speakPromise(text, lang) {{
+              return new Promise((resolve) => {{
+                if (!text || !('speechSynthesis' in window) || !running || paused) {{
+                  resolve(); return;
+                }}
+                try {{
+                  window.speechSynthesis.cancel();
+                  const u = new SpeechSynthesisUtterance(text);
+                  u.lang = lang;
+                  u.rate = RATE;
+                  const voices = window.speechSynthesis.getVoices() || [];
+                  const pref = lang.split('-')[0].toLowerCase();
+                  const match = voices.find((v) => (v.lang || '').toLowerCase() === lang.toLowerCase())
+                    || voices.find((v) => (v.lang || '').toLowerCase().startsWith(pref));
+                  if (match) u.voice = match;
+                  let done = false;
+                  const finish = () => {{ if (!done) {{ done = true; resolve(); }} }};
+                  u.onend = finish;
+                  u.onerror = finish;
+                  setTimeout(finish, Math.max(3500, text.length * 140));
+                  window.speechSynthesis.speak(u);
+                }} catch (e) {{
+                  resolve();
+                }}
+              }});
+            }}
+
+            function waitCountdown(ms) {{
+              return new Promise((resolve) => {{
+                const started = Date.now();
+                barEl.style.width = '0%';
+                tickTimer = setInterval(() => {{
+                  if (!running || paused) {{ clearTimers(); resolve(); return; }}
+                  const p = Math.min(100, ((Date.now() - started) / ms) * 100);
+                  barEl.style.width = p + '%';
+                  const rem = Math.max(0, Math.ceil((ms - (Date.now() - started)) / 1000));
+                  statusEl.textContent = 'Düşünme süresi: ' + rem + ' sn...';
+                }}, 120);
+                timer = setTimeout(() => {{ clearTimers(); barEl.style.width = '100%'; resolve(); }}, ms);
+              }});
+            }}
+
+            async function playLoop() {{
+              while (running && !paused) {{
+                if (!CARDS.length) {{
+                  statusEl.textContent = 'Çalınacak kart yok.';
+                  running = false;
+                  return;
+                }}
+                const card = CARDS[idx];
+                counterEl.textContent = (idx + 1) + ' / ' + CARDS.length;
+                termEl.textContent = card.term;
+                trEl.textContent = '···';
+                barEl.style.width = '0%';
+                statusEl.textContent = 'İngilizce okunuyor...';
+                await speakPromise(card.term, LOCALE);
+                if (!running || paused) return;
+
+                await waitCountdown(PAUSE_MS);
+                if (!running || paused) return;
+
+                trEl.textContent = card.tr || '—';
+                statusEl.textContent = 'Türkçe anlamı okunuyor...';
+                await speakPromise(card.tr, 'tr-TR');
+                if (!running || paused) return;
+
+                if (INC_EX && card.example) {{
+                  statusEl.textContent = 'Örnek cümle okunuyor...';
+                  await speakPromise(card.example, LOCALE);
+                  if (!running || paused) return;
+                }}
+
+                await new Promise((r) => {{ timer = setTimeout(r, 900); }});
+                if (!running || paused) return;
+
+                if (idx + 1 < CARDS.length) {{
+                  idx += 1;
+                }} else if (chkLoop.checked) {{
+                  idx = 0;
+                }} else {{
+                  statusEl.textContent = 'Döngü tamamlandı.';
+                  running = false;
+                  return;
+                }}
+              }}
+            }}
+
+            document.getElementById('btnStart').addEventListener('click', () => {{
+              if (paused) {{ paused = false; running = true; playLoop(); return; }}
+              if (running) return;
+              running = true; paused = false; playLoop();
+            }});
+            document.getElementById('btnPause').addEventListener('click', () => {{
+              paused = true; clearTimers();
+              if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+              statusEl.textContent = 'Duraklatıldı';
+            }});
+            document.getElementById('btnNext').addEventListener('click', () => {{
+              clearTimers();
+              if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+              if (!CARDS.length) return;
+              idx = (idx + 1) % CARDS.length;
+              if (running && !paused) playLoop();
+              else {{
+                counterEl.textContent = (idx + 1) + ' / ' + CARDS.length;
+                termEl.textContent = CARDS[idx].term;
+                trEl.textContent = CARDS[idx].tr || '';
+              }}
+            }});
+            document.getElementById('btnStop').addEventListener('click', () => {{
+              running = false; paused = false; idx = 0; clearTimers();
+              if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+              barEl.style.width = '0%';
+              counterEl.textContent = '0 / ' + CARDS.length;
+              termEl.textContent = '—';
+              trEl.textContent = 'Durduruldu';
+              statusEl.textContent = 'Hazır';
+            }});
+          </script>
+        </body>
+        </html>
+        """,
+        height=230,
     )

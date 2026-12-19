@@ -25,18 +25,20 @@ from src.importer import (
 )
 from src.scaffold import scaffold_course, scaffold_language
 from src.storage import StudyHubStorage
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 from src.srs import (
     DEFAULT_EASE_FACTOR,
     MIN_EASE_FACTOR,
     apply_daily_limits,
+    build_activity_heatmap,
     build_cloze_prompt,
     build_quiz_question,
     check_cloze_answer,
     compute_sm2,
     compute_study_analytics,
+    compute_target_date_plan,
     count_study_buckets,
     diff_typed_answer,
     extract_card_details,
@@ -668,6 +670,96 @@ class TestStudyHubCore(unittest.TestCase):
         self.assertEqual(len(auto_csv.rows), 1)
         auto_tsv = parse_deck_upload("quizlet.tsv", "coherent\ttutarlı")
         self.assertEqual(len(auto_tsv.rows), 1)
+
+    def test_heatmap_target_planner_multi_example_and_set_session(self) -> None:
+        # 1. 90-day GitHub-style activity heatmap
+        now = datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc)
+        d0 = now.date().isoformat()
+        d1 = (now.date() - timedelta(days=1)).isoformat()
+        d2 = (now.date() - timedelta(days=10)).isoformat()
+        d3 = (now.date() - timedelta(days=20)).isoformat()
+        hm = build_activity_heatmap(
+            {"daily_log": {d0: 35, d1: 18, d2: 7, d3: 2}},
+            days=90,
+            now=now,
+        )
+        self.assertEqual(len(hm["days"]), 90)
+        self.assertEqual(hm["active_days"], 4)
+        self.assertEqual(hm["total_reviews"], 62)
+        levels_by_iso = {c["iso"]: c["level"] for c in hm["days"]}
+        self.assertEqual(levels_by_iso[d0], 4)
+        self.assertEqual(levels_by_iso[d1], 3)
+        self.assertEqual(levels_by_iso[d2], 2)
+        self.assertEqual(levels_by_iso[d3], 1)
+
+        # 2. Target Date Planner
+        today = date(2026, 12, 19)
+        target = today + timedelta(days=10)
+        cards = [{"id": f"c{i}"} for i in range(25)]
+        pmap = {"c0": compute_sm2(None, "good", now)}
+        plan = compute_target_date_plan(target, cards, pmap, today=today)
+        self.assertEqual(plan["days_left"], 10)
+        self.assertEqual(plan["unlearned_new"], 24)
+        self.assertEqual(plan["recommended_daily_new"], 3)
+        self.assertFalse(plan["is_past"])
+
+        past_plan = compute_target_date_plan(today - timedelta(days=2), cards, pmap, today=today)
+        self.assertTrue(past_plan["is_past"])
+        self.assertEqual(past_plan["recommended_daily_new"], 24)
+
+        # 3. Anti-memorization multi-example rotation & inline Cloze before/after split
+        multi_card = {
+            "id": "en:run:verb",
+            "term": "run",
+            "example": "She runs every morning. | They ran a huge campaign. | He will run the team.",
+        }
+        seen_first = {extract_card_details(multi_card, seed=s)["examples"][0] for s in range(1, 25)}
+        self.assertGreaterEqual(len(seen_first), 2)
+
+        # Slash phrase must stay intact (not split into 3 broken examples)
+        a_card = {"id": "en:a:art", "term": "a", "example": "a man/horse/unit"}
+        clz_a = build_cloze_prompt(a_card)
+        self.assertEqual(clz_a["before_blank"], "")
+        self.assertEqual(clz_a["after_blank"], "man/horse/unit")
+
+        mid_card = {"id": "en:about:adv", "term": "about", "example": "It costs about $10."}
+        clz_mid = build_cloze_prompt(mid_card)
+        self.assertEqual(clz_mid["before_blank"], "It costs")
+        self.assertEqual(clz_mid["after_blank"], "$10.")
+
+        # 4. Supabase `set_session` (valid token, expired -> refresh rotation, fully invalid)
+        client = SupabaseSyncClient(SupabaseConfig(url="https://example.supabase.co", anon_key="anon"))
+        ok_user = MagicMock(ok=True, status_code=200, content=b'{"id":"u1"}')
+        ok_user.json.return_value = {"id": "u1", "email": "u1@example.com"}
+        with patch("src.supabase_sync.requests.get", return_value=ok_user):
+            s_ok = client.set_session("valid-at", "rt-1")
+            self.assertTrue(s_ok.ok)
+            assert s_ok.session is not None
+            self.assertEqual(s_ok.session.user_id, "u1")
+            self.assertFalse((s_ok.data or {}).get("refreshed"))
+
+        expired_user = MagicMock(ok=False, status_code=401, content=b"")
+        ok_refresh = MagicMock(ok=True, status_code=200, content=b'{"access_token":"new-at"}')
+        ok_refresh.json.return_value = {
+            "access_token": "new-at",
+            "refresh_token": "new-rt",
+            "user": {"id": "u1", "email": "u1@example.com"},
+        }
+        with patch("src.supabase_sync.requests.get", return_value=expired_user), patch(
+            "src.supabase_sync.requests.post", return_value=ok_refresh
+        ):
+            s_ref = client.set_session("expired-at", "rt-1")
+            self.assertTrue(s_ref.ok)
+            assert s_ref.session is not None
+            self.assertEqual(s_ref.session.access_token, "new-at")
+            self.assertEqual(s_ref.session.refresh_token, "new-rt")
+            self.assertTrue((s_ref.data or {}).get("refreshed"))
+
+        bad_refresh = MagicMock(ok=False, status_code=400, content=b"")
+        with patch("src.supabase_sync.requests.get", return_value=expired_user), patch(
+            "src.supabase_sync.requests.post", return_value=bad_refresh
+        ):
+            self.assertFalse(client.set_session("bad-at", "bad-rt").ok)
 
 
 if __name__ == "__main__":

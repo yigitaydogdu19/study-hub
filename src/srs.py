@@ -3,11 +3,28 @@
 from __future__ import annotations
 
 import html
+import math
 import random
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from typing import Any
+
+_TR_MONTHS_SHORT: tuple[str, ...] = (
+    "",
+    "Oca",
+    "Şub",
+    "Mar",
+    "Nis",
+    "May",
+    "Haz",
+    "Tem",
+    "Ağu",
+    "Eyl",
+    "Eki",
+    "Kas",
+    "Ara",
+)
 
 DEFAULT_EASE_FACTOR = 2.5
 MIN_EASE_FACTOR = 1.3
@@ -452,8 +469,8 @@ def _split_csv_list(value: Any) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
-def extract_card_details(card: dict[str, Any]) -> dict[str, Any]:
-    """Parse IPA, examples (1-2), synonyms, antonyms, and collocations cleanly from card fields."""
+def extract_card_details(card: dict[str, Any], seed: int | None = None) -> dict[str, Any]:
+    """Parse IPA, examples (with optional anti-memorization rotation), synonyms, antonyms, and collocations."""
     raw_notes = str(card.get("notes") or "").strip()
     raw_expl = str(card.get("explanation_tr") or "").strip()
     ipa = str(card.get("ipa") or "").strip()
@@ -492,23 +509,32 @@ def extract_card_details(card: dict[str, Any]) -> dict[str, Any]:
 
         clean_expl = re.sub(r"\s{2,}", " ", clean_expl).strip()
 
-    examples: list[str] = []
+    all_examples: list[str] = []
     raw_examples = card.get("examples")
     if isinstance(raw_examples, list):
-        examples.extend(str(s).strip() for s in raw_examples if str(s).strip())
+        for s in raw_examples:
+            cleaned_s = str(s).strip()
+            if cleaned_s and cleaned_s not in all_examples:
+                all_examples.append(cleaned_s)
     single_ex = str(card.get("example") or "").strip()
     if single_ex:
-        # Split multi-sentence example blobs separated by newline or " | "
-        for part in re.split(r"[\n|]+", single_ex):
+        # Split multi-sentence example blobs separated by newline, "|", or " ; "
+        # (never split short slash phrases like "a man/horse/unit")
+        for part in re.split(r"[\n|]+|\s+;\s+", single_ex):
             cleaned = part.strip()
-            if cleaned and cleaned not in examples:
-                examples.append(cleaned)
-    examples = examples[:2]
+            if cleaned and cleaned not in all_examples:
+                all_examples.append(cleaned)
+
+    rotated_examples = list(all_examples)
+    if len(rotated_examples) > 1 and seed is not None:
+        rng = random.Random(f"{card.get('id', '')}:{seed}")
+        rng.shuffle(rotated_examples)
 
     return {
         "ipa": ipa,
         "clean_explanation_tr": clean_expl,
-        "examples": examples,
+        "examples": rotated_examples[:2],
+        "all_examples": all_examples,
         "synonyms": synonyms[:6],
         "antonyms": antonyms[:6],
         "collocations": collocations[:6],
@@ -645,12 +671,12 @@ def build_quiz_question(
     }
 
 
-def build_cloze_prompt(card: dict[str, Any]) -> dict[str, Any]:
-    """Build a Cloze (fill-in-the-blank) item hiding the target word with `_____`."""
+def build_cloze_prompt(card: dict[str, Any], seed: int | None = None) -> dict[str, Any]:
+    """Build a Cloze (fill-in-the-blank) item hiding the target word with `_____` and inline split parts."""
     raw_term = str(card.get("term") or "").strip()
     meaning_tr = str(card.get("meaning_tr") or "").strip()
     meaning_en = str(card.get("meaning") or "").strip()
-    details = extract_card_details(card)
+    details = extract_card_details(card, seed=seed)
 
     chosen_sentence = ""
     expected_surface = raw_term
@@ -658,12 +684,12 @@ def build_cloze_prompt(card: dict[str, Any]) -> dict[str, Any]:
 
     if raw_term:
         pattern = re.compile(rf"\b({re.escape(raw_term)}\w*)\b", flags=re.IGNORECASE)
-        for ex in details["examples"]:
+        for ex in details["all_examples"] if seed is None else (details["examples"] + [x for x in details["all_examples"] if x not in details["examples"]]):
             m = pattern.search(ex)
             if m:
                 chosen_sentence = ex
                 expected_surface = m.group(1)
-                masked_sentence = pattern.sub("_____", ex)
+                masked_sentence = pattern.sub("_____", ex, count=1)
                 break
 
     if not masked_sentence:
@@ -679,9 +705,19 @@ def build_cloze_prompt(card: dict[str, Any]) -> dict[str, Any]:
             masked_sentence = "_____"
         expected_surface = raw_term
 
+    if "_____" in masked_sentence:
+        before_raw, after_raw = masked_sentence.split("_____", 1)
+        before_blank = before_raw.strip()
+        after_blank = after_raw.strip()
+    else:
+        before_blank = ""
+        after_blank = masked_sentence.strip()
+
     return {
         "card_id": card.get("id"),
         "masked_sentence": masked_sentence,
+        "before_blank": before_blank,
+        "after_blank": after_blank,
         "full_sentence": chosen_sentence,
         "expected_base": raw_term,
         "expected_surface": expected_surface,
@@ -781,4 +817,102 @@ def apply_daily_limits(
         "capped_new": capped_new,
         "capped_review": capped_review,
         "limit_reached": limit_reached,
+    }
+
+
+def build_activity_heatmap(
+    study_stats: dict[str, Any] | None,
+    days: int = 90,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Build a GitHub-style activity heatmap covering the last `days` (default 90)."""
+    ts = _utc_now(now)
+    today = ts.date()
+    safe_days = max(7, min(365, int(days or 90)))
+    stats = study_stats if isinstance(study_stats, dict) else {}
+    raw_log = stats.get("daily_log") if isinstance(stats.get("daily_log"), dict) else {}
+    daily_log: dict[str, int] = {}
+    for k, v in raw_log.items():
+        try:
+            daily_log[str(k)] = max(0, int(v))
+        except (TypeError, ValueError):
+            continue
+
+    cells: list[dict[str, Any]] = []
+    total_reviews = 0
+    active_days = 0
+    max_count = 0
+
+    for offset in range(safe_days - 1, -1, -1):
+        d = today - timedelta(days=offset)
+        iso = d.isoformat()
+        cnt = daily_log.get(iso, 0)
+        total_reviews += cnt
+        if cnt > 0:
+            active_days += 1
+        if cnt > max_count:
+            max_count = cnt
+
+        if cnt == 0:
+            level = 0
+        elif cnt <= 4:
+            level = 1
+        elif cnt <= 14:
+            level = 2
+        elif cnt <= 29:
+            level = 3
+        else:
+            level = 4
+
+        cells.append(
+            {
+                "iso": iso,
+                "date_label": f"{d.day} {_TR_MONTHS_SHORT[d.month]}",
+                "count": cnt,
+                "level": level,
+                "weekday": d.weekday(),
+                "is_today": offset == 0,
+            }
+        )
+
+    return {
+        "days": cells,
+        "total_reviews": total_reviews,
+        "active_days": active_days,
+        "max_count": max_count,
+    }
+
+
+def compute_target_date_plan(
+    target_date: date,
+    target_cards: list[dict[str, Any]],
+    progress_map: dict[str, dict[str, Any]] | None,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Calculate recommended daily new cards needed to finish a target deck by `target_date`."""
+    ref_today = today or _utc_now().date()
+    days_left = (target_date - ref_today).days
+    is_past = days_left <= 0
+    eff_days = max(1, days_left)
+    pmap = progress_map or {}
+
+    total_cards = len(target_cards)
+    unlearned_new = 0
+    not_mastered = 0
+    for c in target_cards:
+        norm = normalize_card_progress(pmap.get(c.get("id")))
+        if norm["status"] == "new":
+            unlearned_new += 1
+        if norm["status"] != "mastered":
+            not_mastered += 1
+
+    return {
+        "target_date": target_date.isoformat(),
+        "days_left": days_left,
+        "is_past": is_past,
+        "total_cards": total_cards,
+        "unlearned_new": unlearned_new,
+        "not_mastered": not_mastered,
+        "recommended_daily_new": math.ceil(unlearned_new / eff_days) if unlearned_new > 0 else 0,
+        "recommended_daily_total": math.ceil(not_mastered / eff_days) if not_mastered > 0 else 0,
     }

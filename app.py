@@ -15,12 +15,21 @@ import html
 import importlib
 import random
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import streamlit as st
+
+try:
+    import extra_streamlit_components as stx
+except ImportError:
+    stx = None
+
+_COOKIE_AT = "sh_sb_access_token"
+_COOKIE_RT = "sh_sb_refresh_token"
+_COOKIE_DAYS = 30
 
 _WATCHED_MODULES: tuple[str, ...] = (
     "src.schemas",
@@ -99,10 +108,12 @@ from src.schemas import (
 )
 from src.srs import (
     apply_daily_limits,
+    build_activity_heatmap,
     build_cloze_prompt,
     build_quiz_question,
     check_cloze_answer,
     compute_study_analytics,
+    compute_target_date_plan,
     count_study_buckets,
     diff_typed_answer,
     extract_card_details,
@@ -122,9 +133,11 @@ from src.supabase_sync import (
 )
 from src.ui.components import (
     mount_flashcard_interactions,
+    render_activity_heatmap,
     render_analytics_panel,
     render_course_flashcard,
     render_due_counter_strip,
+    render_hands_free_player,
     render_kpi_strip,
     render_page_header,
     render_session_progress_bar,
@@ -207,6 +220,9 @@ def _init_session_defaults() -> None:
         "cloze_hint_shown": False,
         "_session_hydrated": False,
         "resume_notice": "",
+        "card_appearance_seed": 1,
+        "_pending_cookie_action": None,
+        "_logged_out_this_run": False,
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -241,6 +257,92 @@ def _jump_to_leeches() -> None:
     st.session_state["card_flipped"] = False
 
 
+def _read_auth_cookies(cm: Any) -> tuple[str, str]:
+    """Read Supabase auth tokens from `st.context.cookies` first, falling back to CookieManager."""
+    at = ""
+    rt = ""
+    try:
+        ctx_cookies = getattr(st.context, "cookies", None)
+        if ctx_cookies is not None:
+            at = str(ctx_cookies.get(_COOKIE_AT) or "").strip()
+            rt = str(ctx_cookies.get(_COOKIE_RT) or "").strip()
+    except Exception:
+        pass
+    if cm is not None and (not at or not rt):
+        try:
+            if not at:
+                at = str(cm.get(_COOKIE_AT) or "").strip()
+            if not rt:
+                rt = str(cm.get(_COOKIE_RT) or "").strip()
+        except Exception:
+            pass
+    return at, rt
+
+
+def _flush_pending_cookie_action(cm: Any) -> None:
+    """Commit queued set/clear cookie operations without forcing an interrupting rerun."""
+    action = st.session_state.get("_pending_cookie_action")
+    if not action or cm is None:
+        return
+    kind, at, rt = action
+    try:
+        if kind == "set" and at:
+            exp = datetime.now() + timedelta(days=_COOKIE_DAYS)
+            cm.set(_COOKIE_AT, at, expires_at=exp, key="sh_ck_set_at")
+            if rt:
+                cm.set(_COOKIE_RT, rt, expires_at=exp, key="sh_ck_set_rt")
+        elif kind == "clear":
+            try:
+                cm.delete(_COOKIE_AT, key="sh_ck_del_at")
+            except Exception:
+                pass
+            try:
+                cm.delete(_COOKIE_RT, key="sh_ck_del_rt")
+            except Exception:
+                pass
+    except Exception:
+        pass
+    st.session_state["_pending_cookie_action"] = None
+
+
+def _hydrate_cloud_state_for_session(
+    base_reader: StudyHubStorage,
+    sb_client: SupabaseSyncClient,
+    session: Any,
+    default_lang: str,
+    ui_lang: str = "tr",
+    is_new_signup: bool = False,
+) -> None:
+    """Load `user_progress` and merge `user_card_progress` SM-2 rows into session_state."""
+    fallback_template = base_reader.load_state(default_language=default_lang)
+    st.session_state["supabase_session"] = session
+    if is_new_signup:
+        fresh_state = fallback_template
+        fresh_state["preferences"]["ui_language"] = ui_lang
+        st.session_state["cloud_state"] = fresh_state
+        sb_client.save_user_progress(session, fresh_state)
+        return
+
+    load_res = sb_client.load_user_progress(session)
+    if load_res.session:
+        st.session_state["supabase_session"] = load_res.session
+    if load_res.ok and load_res.data:
+        hydrated = supabase_row_to_state(load_res.data, fallback_state=fallback_template)
+        migrated, _, _ = base_reader.migrate_state(hydrated, default_language=default_lang)
+        st.session_state["cloud_state"] = migrated
+    else:
+        fresh_state = fallback_template
+        fresh_state["preferences"]["ui_language"] = ui_lang
+        st.session_state["cloud_state"] = fresh_state
+        sb_client.save_user_progress(st.session_state["supabase_session"], fresh_state)
+
+    cp_res = sb_client.load_card_progress_rows(st.session_state["supabase_session"])
+    if cp_res.session:
+        st.session_state["supabase_session"] = cp_res.session
+    if cp_res.ok and cp_res.data and cp_res.data.get("rows"):
+        merge_card_progress_rows_into_state(st.session_state["cloud_state"], cp_res.data["rows"])
+
+
 def _sync_card_progress_cloud(
     lang_code: str,
     card_id: str,
@@ -257,6 +359,12 @@ def _sync_card_progress_cloud(
     else:
         res = sb_client.upsert_card_progress(active_sess, ns_full, card_id, record_or_none)
     if res.session:
+        if res.session.access_token != active_sess.access_token:
+            st.session_state["_pending_cookie_action"] = (
+                "set",
+                res.session.access_token,
+                res.session.refresh_token,
+            )
         st.session_state["supabase_session"] = res.session
 
 
@@ -674,6 +782,9 @@ def _render_sidebar(
                 st.session_state["supabase_session"] = None
                 st.session_state["cloud_state"] = None
                 st.session_state["supabase_sync_status"] = ""
+                st.session_state["_session_hydrated"] = False
+                st.session_state["_logged_out_this_run"] = True
+                st.session_state["_pending_cookie_action"] = ("clear", "", "")
                 st.rerun()
 
     def _safe_secret(name: str) -> str:
@@ -970,9 +1081,11 @@ def _render_study_workspace(
             on_click=_jump_to_leeches,
         )
 
-    # Collapsible Motivation, Analytics & Daily Card Limits Panel
+    # Collapsible Motivation, Analytics, 90-Day Heatmap, Target Date Planner & Daily Limits Panel
     with st.expander(tr(ui_lang, "analytics_exp"), expanded=False):
         render_analytics_panel(analytics, ui_lang=ui_lang)
+        render_activity_heatmap(build_activity_heatmap(state.get("study_stats"), days=90))
+
         lim_cols = st.columns([1.2, 1.1, 1.1, 1.2], gap="small")
         with lim_cols[0]:
             cur_goal = int((state.get("study_stats") or {}).get("daily_goal") or 30)
@@ -1029,6 +1142,72 @@ def _render_study_workspace(
                 prefs["enforce_daily_limits"] = enf_val
                 storage.save_state(state)
                 st.rerun()
+
+        # Target Date Planner
+        st.markdown("##### 📅 Hedef Tarih Planlayıcı")
+        plan_opts = ["all"] + [f"cefr:{lv}" for lv in CEFR_LEVELS] + [f"deck:{did}" for did in decks.keys()]
+
+        def _fmt_plan_opt(k: str) -> str:
+            if k == "all":
+                return f"Tüm Kelimeler ({len(entries)})"
+            if k.startswith("cefr:"):
+                lv = k.split(":", 1)[1]
+                return f"Seviye: {lv}"
+            did = k.split(":", 1)[1]
+            return f"Deste: {decks[did]['name']}"
+
+        pl_cols = st.columns([1.6, 1.2, 1.2], gap="small")
+        with pl_cols[0]:
+            plan_target_key = st.selectbox(
+                "Hedef Deste / Kapsam",
+                options=plan_opts,
+                format_func=_fmt_plan_opt,
+                key="planner_target_scope",
+            )
+        with pl_cols[1]:
+            default_end = datetime.now(timezone.utc).date() + timedelta(days=30)
+            plan_end_date = st.date_input(
+                "Bitiş Tarihi",
+                value=default_end,
+                min_value=datetime.now(timezone.utc).date(),
+                key="planner_end_date",
+            )
+        if plan_target_key == "all":
+            plan_cards = entries
+        elif plan_target_key.startswith("cefr:"):
+            lv_pick = plan_target_key.split(":", 1)[1]
+            plan_cards = [e for e in entries if e.get("level") == lv_pick]
+        else:
+            d_pick = plan_target_key.split(":", 1)[1]
+            d_ids = set((decks.get(d_pick) or {}).get("card_ids") or [])
+            plan_cards = [e for e in entries if e["id"] in d_ids]
+
+        plan_res = compute_target_date_plan(plan_end_date, plan_cards, progress_map)
+        with pl_cols[2]:
+            st.html('<div class="sh-col-spacer" aria-hidden="true">&nbsp;</div>')
+            rec_new = int(plan_res["recommended_daily_new"])
+            if st.button(
+                f"Limiti {max(1, rec_new)} Yap",
+                key="btn_apply_plan_limit",
+                width="stretch",
+                disabled=(rec_new <= 0),
+                help="Önerilen günlük yeni kart sayısını limite uygular.",
+            ):
+                prefs["daily_new_limit"] = max(1, min(200, rec_new))
+                prefs["enforce_daily_limits"] = True
+                storage.save_state(state)
+                st.success(f"Günlük yeni kart limiti {rec_new} olarak güncellendi.")
+                st.rerun()
+
+        st.html(
+            '<div class="sh-plan-box">'
+            '<div class="sh-plan-grid">'
+            f'<div class="sh-plan-metric"><div class="k">Kalan Gün</div><div class="v">{max(0, plan_res["days_left"])}</div></div>'
+            f'<div class="sh-plan-metric"><div class="k">Öğrenilmemiş Kart</div><div class="v">{plan_res["unlearned_new"]}</div></div>'
+            f'<div class="sh-plan-metric"><div class="k">Günlük Önerilen Yeni</div><div class="v">{plan_res["recommended_daily_new"]} kart</div></div>'
+            "</div>"
+            "</div>"
+        )
 
     session_cards: list[dict[str, Any]] = []
     export_slug = f"{lang_code}_study"
@@ -1220,6 +1399,30 @@ def _render_study_workspace(
     card_decks = storage.get_card_decks(state, "vocab", lang_code, card["id"])
     speech_locale = lang_meta.get("speech_locale", "en-US")
     speech_rate_val = float(state["preferences"].get("speech_rate", 1.0))
+    appearance_seed = int(st.session_state.get("card_appearance_seed") or 1)
+
+    # Hands-Free Audio Loop Mode (Yürüyüş Modu)
+    with st.expander("🎧 Sesli Döngü Modu (Eller Serbest / Yürüyüş)", expanded=False):
+        hf_cols = st.columns([1.4, 1.6], gap="small")
+        with hf_cols[0]:
+            hf_pause = st.selectbox(
+                "İngilizce sonrası bekleme süresi",
+                options=[2, 3, 5, 8],
+                index=1,
+                format_func=lambda s: f"{s} saniye",
+                key="hands_free_pause",
+            )
+        with hf_cols[1]:
+            st.html('<div class="sh-col-spacer" aria-hidden="true">&nbsp;</div>')
+            hf_inc_ex = st.checkbox("Örnek cümleyi de sesli oku", value=False, key="hands_free_inc_ex")
+        render_hands_free_player(
+            cards=session_cards[:100],
+            speech_locale=speech_locale,
+            speech_rate=speech_rate_val,
+            pause_seconds=int(hf_pause),
+            include_example=bool(hf_inc_ex),
+            theme_name=state["preferences"].get("theme", "dark"),
+        )
 
     # ------------------------------------------------------------------
     # MODE 1: Klasik Kart (3D Flip + EN↔TR + SM-2 + Mnemonic + Undo)
@@ -1236,6 +1439,7 @@ def _render_study_workspace(
             speech_locale=speech_locale,
             speech_rate=speech_rate_val,
             direction=cur_dir,
+            example_seed=appearance_seed,
         )
 
         nav_cols = st.columns([1.05, 1.85, 1.05, 1.1, 1.35], gap="small")
@@ -1244,6 +1448,7 @@ def _render_study_workspace(
                 new_i = (idx - 1) % len(session_cards)
                 st.session_state["card_index"] = new_i
                 st.session_state["card_flipped"] = False
+                st.session_state["card_appearance_seed"] = appearance_seed + 1
                 _persist_resume_checkpoint(
                     storage, state, lang_code, study_mode, act_mode,
                     new_i, session_cards[new_i]["id"], completed_n, len(session_cards),
@@ -1259,6 +1464,7 @@ def _render_study_workspace(
                 new_i = (idx + 1) % len(session_cards)
                 st.session_state["card_index"] = new_i
                 st.session_state["card_flipped"] = False
+                st.session_state["card_appearance_seed"] = appearance_seed + 1
                 _persist_resume_checkpoint(
                     storage, state, lang_code, study_mode, act_mode,
                     new_i, session_cards[new_i]["id"], completed_n, len(session_cards),
@@ -1374,7 +1580,7 @@ def _render_study_workspace(
         tr_prompt = str(card.get("meaning_tr") or "").strip() or str(card.get("meaning") or "").strip()
         en_hint = str(card.get("meaning") or "").strip()
         expected_term = str(card.get("term") or "").strip()
-        details = extract_card_details(card)
+        details = extract_card_details(card, seed=appearance_seed)
         safe_loc = html.escape(speech_locale)
         rate_s = f"{speech_rate_val:.2f}"
 
@@ -1411,7 +1617,7 @@ def _render_study_workspace(
             tr_prompt = str(card.get("meaning_tr") or "").strip() or str(card.get("meaning") or "").strip()
             en_hint = str(card.get("meaning") or "").strip()
             expected_term = str(card.get("term") or "").strip()
-            details = extract_card_details(card)
+            details = extract_card_details(card, seed=appearance_seed)
 
         if typing_res is None or typing_res.get("card_id") != card["id"]:
             with st.form(f"typing_recall_form_{card['id']}", border=False):
@@ -1466,6 +1672,7 @@ def _render_study_workspace(
                 )
             if st.button("Sonraki Kart →", type="primary", key="btn_typing_next", width="stretch"):
                 st.session_state["card_index"] = (idx + 1) % len(session_cards)
+                st.session_state["card_appearance_seed"] = appearance_seed + 1
                 st.session_state["typing_result"] = None
                 st.session_state["typing_hint_shown"] = False
                 st.rerun()
@@ -1565,7 +1772,7 @@ def _render_study_workspace(
                         )
 
         if selected_opt is not None:
-            details = extract_card_details(card)
+            details = extract_card_details(card, seed=appearance_seed)
             if details["examples"]:
                 st.html(
                     f'<div class="sh-example-box">{highlight_term_html(details["examples"][0], str(card.get("term") or ""))}</div>'
@@ -1574,6 +1781,7 @@ def _render_study_workspace(
                 qs["selected"] = None
                 st.session_state["quiz_state"] = qs
                 st.session_state["card_index"] = (idx + 1) % len(session_cards)
+                st.session_state["card_appearance_seed"] = appearance_seed + 1
                 st.rerun()
 
         mount_flashcard_interactions(
@@ -1584,114 +1792,152 @@ def _render_study_workspace(
         )
 
     # ------------------------------------------------------------------
-    # MODE 4: Boşluk Doldurma (Cloze — Fill in the Blank)
+    # MODE 4: Boşluk Doldurma (Inline Cloze — Cümle İçi Satır Yazma)
     # ------------------------------------------------------------------
     else:
-        cloze = build_cloze_prompt(card)
-        masked_html = html.escape(cloze["masked_sentence"]).replace(
-            "_____", '<span class="sh-cloze-blank">_____</span>'
-        )
-        safe_loc = html.escape(speech_locale)
-        rate_s = f"{speech_rate_val:.2f}"
-        expected_base = str(cloze["expected_base"] or "")
-
-        hint_block = ""
-        if st.session_state.get("cloze_hint_shown") and expected_base:
-            masked_word = expected_base[0] + " " + " ".join("_" for _ in expected_base[1:])
-            hint_block = f'<div class="sh-en-def-box" style="margin-top:0.45rem;"><strong>İlk Harf İpucu:</strong> <code>{html.escape(masked_word)}</code></div>'
-
-        st.html(
-            '<div class="sh-panel">'
-            '<div class="sh-card-top">'
-            '<div class="sh-pill-row">'
-            f'<span class="sh-pill sh-pill-accent">{html.escape(cloze["level"])}</span>'
-            f'<span class="sh-pill">Tür: {html.escape(cloze["pos"])}</span>'
-            f'<span class="sh-pill">🧩 Boşluk Doldurma</span>'
-            "</div>"
-            f'<div class="sh-counter">{idx + 1} / {len(session_cards)}</div>'
-            "</div>"
-            f'<div class="sh-cloze-sentence">{masked_html}</div>'
-            + (
-                f'<div class="sh-notes-text" style="text-align:center;"><strong>İpucu (Türkçe):</strong> {html.escape(cloze["hint_tr"])}</div>'
-                if cloze["hint_tr"]
-                else ""
-            )
-            + hint_block
-            + "</div>"
-        )
-
-        # Keep feedback pinned on the card the user just answered even if SM-2 re-prioritizes the list
         cloze_res = st.session_state.get("cloze_result")
         if cloze_res is not None and cloze_res.get("card_id") in entries_by_id:
             card = entries_by_id[cloze_res["card_id"]]
-            cloze = build_cloze_prompt(card)
-            expected_base = str(cloze["expected_base"] or "")
 
-        if cloze_res is None or cloze_res.get("card_id") != card["id"]:
-            with st.form(f"cloze_mode_form_{card['id']}", border=False):
-                guess_val = st.text_input(
-                    "Boşluğa gelecek kelimeyi yazın",
-                    key=f"cloze_mode_input_{card['id']}",
-                    placeholder="Kelimeyi tahmin edip buraya yazın...",
-                )
-                c_btns = st.columns([1.4, 1.0, 1.0], gap="small")
-                with c_btns[0]:
-                    sub_c = st.form_submit_button("Kontrol Et", type="primary", width="stretch")
-                with c_btns[1]:
-                    hint_c = st.form_submit_button("💡 İlk Harf İpucu", width="stretch")
-                with c_btns[2]:
-                    show_c = st.form_submit_button("Cevabı Göster", width="stretch")
+        cloze = build_cloze_prompt(card, seed=appearance_seed)
+        safe_loc = html.escape(speech_locale)
+        rate_s = f"{speech_rate_val:.2f}"
+        expected_base = str(cloze["expected_base"] or "")
+        before_txt = str(cloze.get("before_blank") or "").strip()
+        after_txt = str(cloze.get("after_blank") or "").strip()
 
-                if hint_c:
-                    st.session_state["cloze_hint_shown"] = True
-                    st.rerun()
-                if show_c:
-                    diff_c = check_cloze_answer("", cloze)
-                    diff_c["card_id"] = card["id"]
-                    _record_card_rating_with_undo(storage, state, lang_code, card["id"], "again")
-                    st.session_state["cloze_result"] = diff_c
-                    st.rerun()
-                if sub_c:
-                    diff_c = check_cloze_answer(guess_val, cloze)
-                    diff_c["card_id"] = card["id"]
-                    new_completed = completed_n
-                    if diff_c["is_correct"]:
-                        new_completed = completed_n + 1
-                        st.session_state["session_completed_count"] = new_completed
-                    _record_card_rating_with_undo(
-                        storage, state, lang_code, card["id"], "good" if diff_c["is_correct"] else "again"
-                    )
-                    _persist_resume_checkpoint(
-                        storage, state, lang_code, study_mode, act_mode,
-                        idx, card["id"], new_completed, len(session_cards),
-                    )
-                    st.session_state["cloze_result"] = diff_c
-                    st.rerun()
-        else:
-            if cloze_res["is_correct"]:
-                st.success("✓ Harika! Boşluğu doğru doldurdunuz (SM-2: İyi).")
-            else:
-                st.error("✗ Doğru kelimeyle eşleşmedi (SM-2: Tekrar listesine eklendi).")
-
+        with st.container(border=True, key="cloze_inline_card"):
             st.html(
-                '<div class="sh-diff-box">'
-                f'<div><small style="color:var(--sh-muted);">Sizin cevabınız:</small> {cloze_res["typed_html"]}</div>'
-                f'<div style="margin-top:0.25rem;"><small style="color:var(--sh-muted);">Doğru cevap:</small> {cloze_res["expected_html"]}</div>'
+                '<div class="sh-card-top">'
+                '<div class="sh-pill-row">'
+                f'<span class="sh-pill sh-pill-accent">{html.escape(cloze["level"])}</span>'
+                f'<span class="sh-pill">Tür: {html.escape(cloze["pos"])}</span>'
+                '<span class="sh-pill">🧩 Boşluk Doldurma</span>'
+                "</div>"
+                f'<div class="sh-counter">{idx + 1} / {len(session_cards)}</div>'
                 "</div>"
             )
-            st.html(
-                '<div class="sh-example-box">'
-                '<div class="sh-example-row">'
-                f'<div class="sh-example-text">{highlight_term_html(cloze["full_sentence"], expected_base)}</div>'
-                f'<button type="button" class="sh-tts-btn sh-tts-mini" data-sh-speak="{html.escape(cloze["full_sentence"])}" '
-                f'data-sh-locale="{safe_loc}" data-sh-rate="{rate_s}" data-sh-no-flip="true">🔊</button>'
-                "</div></div>"
-            )
-            if st.button("Sonraki Kart →", type="primary", key="btn_cloze_next", width="stretch"):
-                st.session_state["card_index"] = (idx + 1) % len(session_cards)
-                st.session_state["cloze_result"] = None
-                st.session_state["cloze_hint_shown"] = False
-                st.rerun()
+
+            if cloze_res is None or cloze_res.get("card_id") != card["id"]:
+                with st.form(f"cloze_mode_form_{card['id']}", border=False):
+                    # Inline input placed horizontally right where `_____` appears in the sentence
+                    with st.container(key="cloze_inline_row"):
+                        if before_txt and after_txt:
+                            ic = st.columns([1.4, 1.0, 1.6], gap="small", vertical_alignment="center")
+                            with ic[0]:
+                                st.html(f'<div class="sh-cloze-inline-txt sh-cloze-before">{html.escape(before_txt)}</div>')
+                            with ic[1]:
+                                guess_val = st.text_input(
+                                    "Boşluk",
+                                    key=f"cloze_mode_input_{card['id']}",
+                                    placeholder="...",
+                                    label_visibility="collapsed",
+                                )
+                            with ic[2]:
+                                st.html(f'<div class="sh-cloze-inline-txt sh-cloze-after">{html.escape(after_txt)}</div>')
+                        elif after_txt:
+                            ic = st.columns([0.55, 1.05, 1.9, 0.5], gap="small", vertical_alignment="center")
+                            with ic[1]:
+                                guess_val = st.text_input(
+                                    "Boşluk",
+                                    key=f"cloze_mode_input_{card['id']}",
+                                    placeholder="...",
+                                    label_visibility="collapsed",
+                                )
+                            with ic[2]:
+                                st.html(f'<div class="sh-cloze-inline-txt sh-cloze-after">{html.escape(after_txt)}</div>')
+                        elif before_txt:
+                            ic = st.columns([0.5, 1.9, 1.05, 0.55], gap="small", vertical_alignment="center")
+                            with ic[1]:
+                                st.html(f'<div class="sh-cloze-inline-txt sh-cloze-before">{html.escape(before_txt)}</div>')
+                            with ic[2]:
+                                guess_val = st.text_input(
+                                    "Boşluk",
+                                    key=f"cloze_mode_input_{card['id']}",
+                                    placeholder="...",
+                                    label_visibility="collapsed",
+                                )
+                        else:
+                            ic = st.columns([1.2, 1.4, 1.2], gap="small", vertical_alignment="center")
+                            with ic[1]:
+                                guess_val = st.text_input(
+                                    "Boşluk",
+                                    key=f"cloze_mode_input_{card['id']}",
+                                    placeholder="...",
+                                    label_visibility="collapsed",
+                                )
+
+                    if cloze["hint_tr"]:
+                        st.html(
+                            f'<div class="sh-notes-text" style="text-align:center;margin:0.2rem 0 0.45rem 0;">'
+                            f'<strong>İpucu (Türkçe):</strong> {html.escape(cloze["hint_tr"])}</div>'
+                        )
+                    if st.session_state.get("cloze_hint_shown") and expected_base:
+                        masked_word = expected_base[0] + " " + " ".join("_" for _ in expected_base[1:])
+                        st.html(
+                            f'<div class="sh-en-def-box" style="text-align:center;margin-bottom:0.45rem;">'
+                            f'<strong>İlk Harf İpucu:</strong> <code>{html.escape(masked_word)}</code></div>'
+                        )
+
+                    c_btns = st.columns([1.4, 1.0, 1.0], gap="small")
+                    with c_btns[0]:
+                        sub_c = st.form_submit_button("Kontrol Et", type="primary", width="stretch")
+                    with c_btns[1]:
+                        hint_c = st.form_submit_button("💡 İlk Harf İpucu", width="stretch")
+                    with c_btns[2]:
+                        show_c = st.form_submit_button("Cevabı Göster", width="stretch")
+
+                    if hint_c:
+                        st.session_state["cloze_hint_shown"] = True
+                        st.rerun()
+                    if show_c:
+                        diff_c = check_cloze_answer("", cloze)
+                        diff_c["card_id"] = card["id"]
+                        _record_card_rating_with_undo(storage, state, lang_code, card["id"], "again")
+                        st.session_state["cloze_result"] = diff_c
+                        st.rerun()
+                    if sub_c:
+                        diff_c = check_cloze_answer(guess_val, cloze)
+                        diff_c["card_id"] = card["id"]
+                        new_completed = completed_n
+                        if diff_c["is_correct"]:
+                            new_completed = completed_n + 1
+                            st.session_state["session_completed_count"] = new_completed
+                        _record_card_rating_with_undo(
+                            storage, state, lang_code, card["id"], "good" if diff_c["is_correct"] else "again"
+                        )
+                        _persist_resume_checkpoint(
+                            storage, state, lang_code, study_mode, act_mode,
+                            idx, card["id"], new_completed, len(session_cards),
+                        )
+                        st.session_state["cloze_result"] = diff_c
+                        st.rerun()
+            else:
+                if cloze_res["is_correct"]:
+                    st.success("✓ Harika! Boşluğu doğru doldurdunuz (SM-2: İyi).")
+                else:
+                    st.error("✗ Doğru kelimeyle eşleşmedi (SM-2: Tekrar listesine eklendi).")
+
+                st.html(
+                    '<div class="sh-diff-box">'
+                    f'<div><small style="color:var(--sh-muted);">Sizin cevabınız:</small> {cloze_res["typed_html"]}</div>'
+                    f'<div style="margin-top:0.25rem;"><small style="color:var(--sh-muted);">Doğru cevap:</small> {cloze_res["expected_html"]}</div>'
+                    "</div>"
+                )
+                st.html(
+                    '<div class="sh-example-box">'
+                    '<div class="sh-example-row">'
+                    f'<div class="sh-example-text">{highlight_term_html(cloze["full_sentence"], expected_base)}</div>'
+                    f'<button type="button" class="sh-tts-btn sh-tts-mini" data-sh-speak="{html.escape(cloze["full_sentence"])}" '
+                    f'data-sh-locale="{safe_loc}" data-sh-rate="{rate_s}" data-sh-no-flip="true">🔊</button>'
+                    "</div></div>"
+                )
+                if st.button("Sonraki Kart →", type="primary", key="btn_cloze_next", width="stretch"):
+                    st.session_state["card_index"] = (idx + 1) % len(session_cards)
+                    st.session_state["card_appearance_seed"] = appearance_seed + 1
+                    st.session_state["cloze_result"] = None
+                    st.session_state["cloze_hint_shown"] = False
+                    st.rerun()
 
         mount_flashcard_interactions(
             term=expected_base,
@@ -3117,27 +3363,16 @@ def _render_auth_gate(
                     else:
                         auth_res = sb_client.sign_in(clean_in_email, in_pass, ui_lang=ui_lang)
                         if auth_res.ok and auth_res.session:
-                            st.session_state["supabase_session"] = auth_res.session
-                            load_res = sb_client.load_user_progress(auth_res.session)
-                            if load_res.session:
-                                st.session_state["supabase_session"] = load_res.session
-                            if load_res.ok and load_res.data:
-                                hydrated = supabase_row_to_state(load_res.data, fallback_state=fallback_template)
-                                migrated, _, _ = base_reader.migrate_state(hydrated, default_language=default_lang)
-                                st.session_state["cloud_state"] = migrated
-                            else:
-                                fresh_state = fallback_template
-                                fresh_state["preferences"]["ui_language"] = ui_lang
-                                st.session_state["cloud_state"] = fresh_state
-                                sb_client.save_user_progress(st.session_state["supabase_session"], fresh_state)
-                            # Merge newer per-card SM-2 rows from `public.user_card_progress`
-                            cp_res = sb_client.load_card_progress_rows(st.session_state["supabase_session"])
-                            if cp_res.session:
-                                st.session_state["supabase_session"] = cp_res.session
-                            if cp_res.ok and cp_res.data and cp_res.data.get("rows"):
-                                merge_card_progress_rows_into_state(
-                                    st.session_state["cloud_state"], cp_res.data["rows"]
-                                )
+                            _hydrate_cloud_state_for_session(
+                                base_reader, sb_client, auth_res.session, default_lang, ui_lang=ui_lang
+                            )
+                            active_s = st.session_state["supabase_session"]
+                            st.session_state["_logged_out_this_run"] = False
+                            st.session_state["_pending_cookie_action"] = (
+                                "set",
+                                active_s.access_token,
+                                active_s.refresh_token,
+                            )
                             st.rerun()
                         else:
                             st.error(auth_res.message)
@@ -3187,11 +3422,15 @@ def _render_auth_gate(
                     else:
                         reg_res = sb_client.sign_up(clean_up_email, up_pass, ui_lang=ui_lang)
                         if reg_res.ok and reg_res.session:
-                            st.session_state["supabase_session"] = reg_res.session
-                            fresh_state = fallback_template
-                            fresh_state["preferences"]["ui_language"] = ui_lang
-                            st.session_state["cloud_state"] = fresh_state
-                            sb_client.save_user_progress(reg_res.session, fresh_state)
+                            _hydrate_cloud_state_for_session(
+                                base_reader, sb_client, reg_res.session, default_lang, ui_lang=ui_lang, is_new_signup=True
+                            )
+                            st.session_state["_logged_out_this_run"] = False
+                            st.session_state["_pending_cookie_action"] = (
+                                "set",
+                                reg_res.session.access_token,
+                                reg_res.session.refresh_token,
+                            )
                             st.rerun()
                         elif reg_res.ok and reg_res.needs_email_confirmation:
                             st.success(reg_res.message)
@@ -3223,6 +3462,15 @@ def main() -> None:
     sb_client = SupabaseSyncClient(sb_config)
     st.session_state["_active_sb_client"] = sb_client
 
+    # Persistent browser cookie manager (keeps session open across F5 refreshes for 30 days)
+    cm = None
+    if stx is not None:
+        try:
+            cm = stx.CookieManager(key="sh_cookie_mgr")
+        except Exception:
+            cm = None
+    _flush_pending_cookie_action(cm)
+
     # Automatic password reset route when arriving via email recovery link
     reset_mode = _qp_str("mode").lower() == "reset"
     if _qp_str("code") or _qp_str("token_hash") or reset_mode:
@@ -3230,11 +3478,30 @@ def main() -> None:
         _render_password_reset_screen(sb_client)
         return
 
-    sb_session = st.session_state.get("supabase_session")
-
     base_reader = StudyHubStorage(BASE_DIR)
     languages = base_reader.load_languages()
     default_lang = "en" if "en" in languages else next(iter(languages.keys()))
+
+    sb_session = st.session_state.get("supabase_session")
+    # Auto-restore Supabase session from cookies if session_state was reset by page refresh
+    if sb_session is None and not st.session_state.get("_logged_out_this_run") and sb_config.configured:
+        c_at, c_rt = _read_auth_cookies(cm)
+        if c_at or c_rt:
+            restored = sb_client.set_session(c_at, c_rt)
+            if restored.ok and restored.session:
+                sb_session = restored.session
+                if (restored.data or {}).get("refreshed"):
+                    st.session_state["_pending_cookie_action"] = (
+                        "set",
+                        restored.session.access_token,
+                        restored.session.refresh_token,
+                    )
+                _hydrate_cloud_state_for_session(
+                    base_reader, sb_client, restored.session, default_lang, ui_lang="tr"
+                )
+            else:
+                st.session_state["_pending_cookie_action"] = ("clear", "", "")
+                st.session_state["_logged_out_this_run"] = True
 
     # Mandatory Auth Gate: hide sidebar & main app completely until authenticated
     if sb_session is None:
@@ -3249,6 +3516,12 @@ def main() -> None:
             return
         sync_res = sb_client.save_user_progress(active_sess, clean_state)
         if sync_res.session:
+            if sync_res.session.access_token != active_sess.access_token:
+                st.session_state["_pending_cookie_action"] = (
+                    "set",
+                    sync_res.session.access_token,
+                    sync_res.session.refresh_token,
+                )
             st.session_state["supabase_session"] = sync_res.session
 
     storage = StudyHubStorage(BASE_DIR, save_hook=_cloud_save_hook, persist_local=False)

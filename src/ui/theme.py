@@ -1558,6 +1558,138 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         font-variant-numeric: tabular-nums;
       }}
 
+      /* GitHub-Style 90-Day Study Activity Heatmap */
+      .sh-hm-wrap {{
+        background: var(--sh-surface);
+        border: 1px solid var(--sh-border);
+        border-radius: 10px;
+        padding: 0.65rem 0.8rem;
+        margin-top: 0.55rem;
+        overflow-x: auto;
+      }}
+      .sh-hm-head {{
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+        margin-bottom: 0.45rem;
+        font-size: 0.74rem;
+        color: var(--sh-muted);
+      }}
+      .sh-hm-head strong {{
+        color: var(--sh-text);
+        font-weight: 600;
+      }}
+      .sh-hm-grid {{
+        display: grid;
+        grid-template-rows: repeat(7, 13px);
+        grid-auto-flow: column;
+        grid-auto-columns: 13px;
+        gap: 3px;
+        width: max-content;
+      }}
+      .sh-hm-cell {{
+        width: 13px;
+        height: 13px;
+        border-radius: 3px;
+        border: 1px solid rgba(128, 128, 128, 0.16);
+      }}
+      .sh-hm-cell.is-today {{
+        outline: 1.5px solid var(--sh-accent);
+        outline-offset: 0.5px;
+      }}
+      .sh-hm-lv0 {{ background: var(--sh-surface-alt); }}
+      .sh-hm-lv1 {{ background: #9BE9A8; }}
+      .sh-hm-lv2 {{ background: #40C463; }}
+      .sh-hm-lv3 {{ background: #30A14E; }}
+      .sh-hm-lv4 {{ background: #216E39; }}
+      .sh-hm-legend {{
+        display: flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 0.68rem;
+        color: var(--sh-muted);
+        margin-top: 0.42rem;
+        justify-content: flex-end;
+      }}
+
+      /* Target Date Planner */
+      .sh-plan-box {{
+        background: var(--sh-surface-alt);
+        border: 1px solid var(--sh-border);
+        border-radius: 10px;
+        padding: 0.6rem 0.8rem;
+        margin-top: 0.35rem;
+      }}
+      .sh-plan-grid {{
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.5rem;
+        margin-top: 0.2rem;
+      }}
+      .sh-plan-metric {{
+        background: var(--sh-surface);
+        border: 1px solid var(--sh-border);
+        border-radius: 8px;
+        padding: 0.42rem 0.6rem;
+        text-align: center;
+      }}
+      .sh-plan-metric .k {{
+        font-size: 0.68rem;
+        color: var(--sh-muted);
+        font-weight: 600;
+        text-transform: uppercase;
+      }}
+      .sh-plan-metric .v {{
+        font-size: 1.18rem;
+        font-weight: 700;
+        color: var(--sh-accent-text);
+        font-variant-numeric: tabular-nums;
+      }}
+
+      /* Inline Cloze Card & Input */
+      .st-key-cloze_inline_card {{
+        background: var(--sh-surface) !important;
+        border: 1px solid var(--sh-border-strong) !important;
+        border-radius: 13px !important;
+        padding: 0.95rem 1.2rem !important;
+        box-shadow: var(--sh-shadow) !important;
+      }}
+      .st-key-cloze_inline_row {{
+        margin: 0.55rem 0 0.4rem 0 !important;
+      }}
+      .sh-cloze-inline-txt {{
+        font-size: 1.22rem;
+        font-weight: 600;
+        color: var(--sh-text);
+        line-height: 1.45;
+      }}
+      .sh-cloze-before {{
+        text-align: right;
+      }}
+      .sh-cloze-after {{
+        text-align: left;
+      }}
+      .st-key-cloze_inline_row [data-testid="stTextInput"] input {{
+        text-align: center !important;
+        font-size: 1.1rem !important;
+        font-weight: 700 !important;
+        border-bottom: 2.5px solid var(--sh-accent) !important;
+        border-radius: 8px !important;
+        padding: 0.34rem 0.5rem !important;
+      }}
+      @media (max-width: 768px) {{
+        .sh-plan-grid {{
+          grid-template-columns: repeat(1, minmax(0, 1fr)) !important;
+        }}
+        .sh-cloze-before,
+        .sh-cloze-after {{
+          text-align: center;
+          font-size: 1.06rem;
+        }}
+      }}
+
       /* ================================================================
          MOBILE RESPONSIVE RULES (<= 768px) — Zero Horizontal Scroll
          ================================================================ */
