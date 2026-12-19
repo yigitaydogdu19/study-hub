@@ -27,6 +27,7 @@ from src.schemas import (
     slugify,
     utc_now_iso,
 )
+from src.srs import compute_sm2, is_card_due, normalize_card_progress
 
 GOOD_INTERVAL_SCHEDULE_DAYS: tuple[int, ...] = (1, 3, 7, 14, 30, 60)
 
@@ -437,6 +438,18 @@ class StudyHubStorage:
             state["updated_at"] = utc_now_iso()
             changed = True
 
+        study_stats = state.get("study_stats")
+        if not isinstance(study_stats, dict):
+            state["study_stats"] = {"daily_goal": 30, "daily_log": {}}
+            changed = True
+        else:
+            if not isinstance(study_stats.get("daily_goal"), (int, float)):
+                study_stats["daily_goal"] = 30
+                changed = True
+            if not isinstance(study_stats.get("daily_log"), dict):
+                study_stats["daily_log"] = {}
+                changed = True
+
         return state, changed, bumped_version
 
     def save_state(self, state: dict[str, Any]) -> None:
@@ -480,8 +493,9 @@ class StudyHubStorage:
         namespace_key: str,
         card_id: str,
         rating: str,
+        increment_daily: bool = True,
     ) -> dict[str, Any]:
-        """Record a rating ('again' | 'hard' | 'good') and sync the isolated review queue."""
+        """Record an SM-2 rating ('again' | 'hard' | 'good' | 'easy') and update review queue & daily log."""
         rating_norm = rating.strip().lower()
         if rating_norm not in VALID_RATINGS:
             raise ValueError(f"Invalid rating '{rating}'. Expected one of {VALID_RATINGS}.")
@@ -490,50 +504,103 @@ class StudyHubStorage:
         progress_map: dict[str, dict[str, Any]] = bucket["progress"]
         review_queue: list[str] = bucket["review_queue"]
 
-        now = datetime.now(timezone.utc).replace(microsecond=0)
-        now_iso = now.isoformat().replace("+00:00", "Z")
-        prev = progress_map.get(card_id, {})
+        prev = progress_map.get(card_id)
+        record = compute_sm2(prev, rating_norm)
 
-        again_count = int(prev.get("again_count", 0))
-        hard_count = int(prev.get("hard_count", 0))
-        good_count = int(prev.get("good_count", 0))
-        streak = int(prev.get("streak", 0))
-
-        if rating_norm == "again":
-            again_count += 1
-            streak = 0
-            interval_days = 0
-            due_dt = now
+        if rating_norm in ("again", "hard"):
             if card_id not in review_queue:
                 review_queue.append(card_id)
-        elif rating_norm == "hard":
-            hard_count += 1
-            streak = max(1, streak)
-            interval_days = 1
-            due_dt = now + timedelta(days=interval_days)
-            if card_id not in review_queue:
-                review_queue.append(card_id)
-        else:  # good
-            good_count += 1
-            streak += 1
-            interval_days = GOOD_INTERVAL_SCHEDULE_DAYS[min(streak - 1, len(GOOD_INTERVAL_SCHEDULE_DAYS) - 1)]
-            due_dt = now + timedelta(days=interval_days)
+        else:  # good | easy
             if card_id in review_queue:
                 review_queue[:] = [cid for cid in review_queue if cid != card_id]
 
-        record = {
-            "rating": rating_norm,
-            "again_count": again_count,
-            "hard_count": hard_count,
-            "good_count": good_count,
-            "streak": streak,
-            "interval_days": interval_days,
-            "due_at": due_dt.isoformat().replace("+00:00", "Z"),
-            "last_reviewed_at": now_iso,
-        }
         progress_map[card_id] = record
+        if increment_daily:
+            self._bump_daily_log(state, delta=1)
         self.save_state(state)
         return record
+
+    def _bump_daily_log(self, state: dict[str, Any], delta: int = 1, day_iso: str | None = None) -> int:
+        stats = state.setdefault("study_stats", {"daily_goal": 30, "daily_log": {}})
+        daily_log = stats.setdefault("daily_log", {})
+        key = day_iso or datetime.now(timezone.utc).date().isoformat()
+        new_val = max(0, int(daily_log.get(key) or 0) + int(delta))
+        daily_log[key] = new_val
+        return new_val
+
+    def increment_daily_study(self, state: dict[str, Any], delta: int = 1) -> int:
+        """Increment today's completed study counter and persist state."""
+        val = self._bump_daily_log(state, delta=delta)
+        self.save_state(state)
+        return val
+
+    def restore_card_snapshot(
+        self,
+        state: dict[str, Any],
+        namespace_kind: str,
+        namespace_key: str,
+        snapshot: dict[str, Any],
+    ) -> None:
+        """Restore a card's prior progress, review queue position, and daily count (Undo)."""
+        bucket = self.ensure_namespace(state, namespace_kind, namespace_key)
+        progress_map: dict[str, dict[str, Any]] = bucket["progress"]
+        card_id = str(snapshot.get("card_id") or "")
+        if not card_id:
+            return
+
+        prev_record = snapshot.get("prev_record")
+        if prev_record is None:
+            progress_map.pop(card_id, None)
+        else:
+            progress_map[card_id] = copy.deepcopy(prev_record)
+
+        prev_queue = snapshot.get("prev_queue")
+        if isinstance(prev_queue, list):
+            bucket["review_queue"] = list(prev_queue)
+
+        day_iso = snapshot.get("day_iso")
+        if day_iso and "prev_daily_count" in snapshot:
+            stats = state.setdefault("study_stats", {"daily_goal": 30, "daily_log": {}})
+            daily_log = stats.setdefault("daily_log", {})
+            daily_log[str(day_iso)] = max(0, int(snapshot["prev_daily_count"] or 0))
+
+        self.save_state(state)
+
+    def get_leech_ids(
+        self,
+        state: dict[str, Any],
+        namespace_kind: str,
+        namespace_key: str,
+        valid_card_ids: set[str] | None = None,
+    ) -> list[str]:
+        """Return card IDs tagged as Leech (4+ consecutive 'Again' ratings) within the namespace."""
+        bucket = self.ensure_namespace(state, namespace_kind, namespace_key)
+        leeches: list[str] = []
+        for cid, rec in (bucket.get("progress") or {}).items():
+            if valid_card_ids is not None and cid not in valid_card_ids:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            if normalize_card_progress(rec)["is_leech"]:
+                leeches.append(cid)
+        return leeches
+
+    def get_due_card_ids(
+        self,
+        state: dict[str, Any],
+        namespace_kind: str,
+        namespace_key: str,
+        valid_card_ids: set[str] | None = None,
+    ) -> list[str]:
+        """Return card IDs currently due for SM-2 review within the namespace."""
+        bucket = self.ensure_namespace(state, namespace_kind, namespace_key)
+        due_ids: list[str] = []
+        for cid, rec in (bucket.get("progress") or {}).items():
+            if valid_card_ids is not None and cid not in valid_card_ids:
+                continue
+            if isinstance(rec, dict) and is_card_due(rec):
+                due_ids.append(cid)
+        return due_ids
 
     def get_review_queue_ids(
         self,

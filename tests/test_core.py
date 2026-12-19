@@ -23,8 +23,21 @@ from src.importer import (
 )
 from src.scaffold import scaffold_course, scaffold_language
 from src.storage import StudyHubStorage
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
+from src.srs import (
+    DEFAULT_EASE_FACTOR,
+    MIN_EASE_FACTOR,
+    build_quiz_question,
+    compute_sm2,
+    compute_study_analytics,
+    count_study_buckets,
+    diff_typed_answer,
+    extract_card_details,
+    highlight_term_html,
+    preview_sm2_intervals,
+)
 from src.supabase_sync import (
     DEFAULT_RESET_REDIRECT_URL,
     SupabaseConfig,
@@ -32,6 +45,7 @@ from src.supabase_sync import (
     SupabaseSyncClient,
     is_valid_email,
     localize_auth_error,
+    merge_card_progress_rows_into_state,
     state_to_supabase_payload,
     supabase_row_to_state,
 )
@@ -371,6 +385,188 @@ class TestStudyHubCore(unittest.TestCase):
             _, kwargs = mock_put.call_args
             self.assertEqual(kwargs["headers"]["Authorization"], "Bearer acc-123")
             self.assertEqual(kwargs["json"], {"password": "newpass123"})
+
+    def test_sm2_algorithm_leech_undo_and_previews(self) -> None:
+        t0 = datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc)
+        # New card preview labels
+        pv = preview_sm2_intervals(None, now=t0)
+        self.assertEqual(pv["again"], "<10 dk")
+        self.assertEqual(pv["hard"], "1 gün")
+        self.assertEqual(pv["good"], "1 gün")
+        self.assertEqual(pv["easy"], "4 gün")
+
+        # Good progression: 1d -> 6d -> ~15d -> ~38d (mastered)
+        r1 = compute_sm2(None, "good", now=t0)
+        self.assertEqual(r1["ease_factor"], DEFAULT_EASE_FACTOR)
+        self.assertEqual(r1["interval"], 1.0)
+        self.assertEqual(r1["repetitions"], 1)
+        self.assertEqual(r1["status"], "reviewing")
+
+        r2 = compute_sm2(r1, "good", now=t0)
+        self.assertEqual(r2["interval"], 6.0)
+        self.assertEqual(r2["repetitions"], 2)
+
+        r3 = compute_sm2(r2, "good", now=t0)
+        self.assertEqual(r3["interval"], 15.0)
+        self.assertEqual(r3["status"], "reviewing")
+
+        r4 = compute_sm2(r3, "good", now=t0)
+        self.assertGreaterEqual(r4["interval"], 21.0)
+        self.assertEqual(r4["status"], "mastered")
+
+        # Hard increases ~1.2x and decreases ease factor
+        rh = compute_sm2(r3, "hard", now=t0)
+        self.assertEqual(rh["interval"], 18.0)
+        self.assertLess(rh["ease_factor"], r3["ease_factor"])
+
+        # Easy boosts ease factor and gives longer interval
+        re_ = compute_sm2(r3, "easy", now=t0)
+        self.assertGreater(re_["ease_factor"], r3["ease_factor"])
+        self.assertGreater(re_["interval"], r4["interval"])
+
+        # Leech after 4 consecutive 'again' ratings & ease floor at 1.3
+        cur = None
+        for i in range(4):
+            cur = compute_sm2(cur, "again", now=t0)
+            self.assertEqual(cur["consecutive_again"], i + 1)
+            self.assertEqual(cur["lapses"], i + 1)
+            self.assertEqual(cur["status"], "learning")
+            self.assertGreaterEqual(cur["ease_factor"], MIN_EASE_FACTOR)
+        assert cur is not None
+        self.assertTrue(cur["is_leech"])
+
+        # Ease floor after many 'again' presses
+        for _ in range(10):
+            cur = compute_sm2(cur, "again", now=t0)
+        self.assertEqual(cur["ease_factor"], MIN_EASE_FACTOR)
+
+        # Easy clears leech flag immediately
+        cleared = compute_sm2(cur, "easy", now=t0)
+        self.assertFalse(cleared["is_leech"])
+
+        # Storage Undo restores prior record, queue & daily log
+        state = self.storage.load_state("en")
+        today_iso = datetime.now(timezone.utc).date().isoformat()
+        snap = {
+            "card_id": "en:allocate:verb",
+            "prev_record": None,
+            "prev_queue": [],
+            "day_iso": today_iso,
+            "prev_daily_count": 0,
+        }
+        self.storage.record_rating(state, "vocab", "en", "en:allocate:verb", "again")
+        self.assertIn("en:allocate:verb", state["namespaces"]["vocab"]["en"]["progress"])
+        self.assertEqual(state["study_stats"]["daily_log"][today_iso], 1)
+
+        self.storage.restore_card_snapshot(state, "vocab", "en", snap)
+        self.assertNotIn("en:allocate:verb", state["namespaces"]["vocab"]["en"]["progress"])
+        self.assertEqual(state["namespaces"]["vocab"]["en"]["review_queue"], [])
+        self.assertEqual(state["study_stats"]["daily_log"][today_iso], 0)
+
+    def test_card_details_typing_diff_quiz_and_analytics(self) -> None:
+        sample = {
+            "id": "en:above:adverb",
+            "term": "above",
+            "level": "A1",
+            "pos": "adverb",
+            "meaning": "at or to a higher place",
+            "meaning_tr": "üzerinde, yukarısında",
+            "example": "Put it on the shelf above.",
+            "notes": "UK /əˈbʌv/",
+            "explanation_tr": "(A1 · zarf) Diğer Türkçe karşılıkları: yukarıda. Sık kullanılan kalıplar: above average, above all. Eş anlamlılar: over, higher than. Zıt anlamlılar: below, under.",
+        }
+        det = extract_card_details(sample)
+        self.assertEqual(det["ipa"], "/əˈbʌv/")
+        self.assertIn("above average", det["collocations"])
+        self.assertIn("over", det["synonyms"])
+        self.assertIn("below", det["antonyms"])
+        self.assertIn('<strong class="sh-hl-term">above</strong>', highlight_term_html(det["examples"][0], "above"))
+
+        # Typing diff
+        ok_diff = diff_typed_answer("  ABOVE ", "above")
+        self.assertTrue(ok_diff["is_correct"])
+        bad_diff = diff_typed_answer("abvoe", "above")
+        self.assertFalse(bad_diff["is_correct"])
+        self.assertIn("sh-diff-", bad_diff["typed_html"])
+        self.assertIn("sh-diff-", bad_diff["expected_html"])
+
+        # Quiz builder with 4 unique options
+        pool = [
+            sample,
+            {"id": "en:below:adv", "term": "below", "level": "A1", "pos": "adverb", "meaning": "lower", "meaning_tr": "aşağıda"},
+            {"id": "en:near:adv", "term": "near", "level": "A1", "pos": "adverb", "meaning": "close", "meaning_tr": "yakında"},
+            {"id": "en:far:adv", "term": "far", "level": "A1", "pos": "adverb", "meaning": "distant", "meaning_tr": "uzakta"},
+        ]
+        q = build_quiz_question(sample, primary_pool=pool, fallback_pool=pool, direction="en_to_tr", seed=7)
+        self.assertEqual(len(q["options"]), 4)
+        self.assertEqual(len(set(q["options"])), 4)
+        self.assertEqual(q["options"][q["correct_index"]], q["correct_text"])
+
+        # Analytics streak & 7-day chart
+        now = datetime(2026, 12, 19, 10, 0, tzinfo=timezone.utc)
+        d0 = now.date().isoformat()
+        d1 = (now.date() - timedelta(days=1)).isoformat()
+        d2 = (now.date() - timedelta(days=2)).isoformat()
+        analytics = compute_study_analytics(
+            entries=pool,
+            progress_map={
+                "en:above:adverb": compute_sm2(
+                    compute_sm2(compute_sm2(compute_sm2(None, "good", now), "good", now), "good", now), "good", now
+                )
+            },
+            study_stats={"daily_goal": 20, "daily_log": {d0: 5, d1: 12, d2: 8}},
+            now=now,
+        )
+        self.assertEqual(analytics["streak_days"], 3)
+        self.assertEqual(analytics["today_count"], 5)
+        self.assertEqual(analytics["daily_goal"], 20)
+        self.assertEqual(analytics["mastery_pct"], 25.0)
+        self.assertEqual(len(analytics["last_7_days"]), 7)
+        self.assertEqual(count_study_buckets(pool, {}, now=now)["new"], 4)
+
+    def test_supabase_card_progress_upsert_delete_and_merge(self) -> None:
+        client = SupabaseSyncClient(SupabaseConfig(url="https://example.supabase.co", anon_key="anon"))
+        sess = SupabaseSession("uid-1", "a@b.com", "tok-1")
+        rec = compute_sm2(None, "good")
+
+        ok_post = MagicMock(ok=True, status_code=201)
+        with patch("src.supabase_sync.requests.post", return_value=ok_post) as mock_post:
+            res = client.upsert_card_progress(sess, "vocab.en", "en:allocate:verb", rec)
+            self.assertTrue(res.ok)
+            _, kwargs = mock_post.call_args
+            self.assertEqual(kwargs["params"]["on_conflict"], "user_id,namespace,card_id")
+            self.assertEqual(kwargs["json"]["card_id"], "en:allocate:verb")
+            self.assertEqual(kwargs["json"]["namespace"], "vocab.en")
+
+        ok_del = MagicMock(ok=True, status_code=204)
+        with patch("src.supabase_sync.requests.delete", return_value=ok_del):
+            self.assertTrue(client.delete_card_progress(sess, "vocab.en", "en:allocate:verb").ok)
+
+        state = self.storage.load_state("en")
+        merged = merge_card_progress_rows_into_state(
+            state,
+            [
+                {
+                    "namespace": "vocab.en",
+                    "card_id": "en:allocate:verb",
+                    "ease_factor": 2.65,
+                    "interval_days": 10,
+                    "repetitions": 2,
+                    "next_review_date": "2026-12-29T10:00:00Z",
+                    "lapses": 0,
+                    "consecutive_again": 0,
+                    "is_leech": False,
+                    "status": "reviewing",
+                    "last_rating": "easy",
+                    "last_reviewed_at": "2026-12-19T10:00:00Z",
+                }
+            ],
+        )
+        self.assertEqual(merged, 1)
+        stored = state["namespaces"]["vocab"]["en"]["progress"]["en:allocate:verb"]
+        self.assertEqual(stored["ease_factor"], 2.65)
+        self.assertEqual(stored["status"], "reviewing")
+        self.assertEqual(stored["rating"], "easy")
 
 
 if __name__ == "__main__":

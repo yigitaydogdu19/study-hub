@@ -32,6 +32,8 @@ PALETTES: dict[str, dict[str, str]] = {
         "hard_soft": "rgba(245, 158, 11, 0.16)",
         "good": "#22C55E",
         "good_soft": "rgba(34, 197, 94, 0.16)",
+        "easy": "#3B82F6",
+        "easy_soft": "rgba(59, 130, 246, 0.16)",
         "pill_bg": "#1E293B",
         "shadow": "0 10px 30px rgba(0, 0, 0, 0.35)",
     },
@@ -62,6 +64,8 @@ PALETTES: dict[str, dict[str, str]] = {
         "hard_soft": "rgba(217, 119, 6, 0.12)",
         "good": "#16A34A",
         "good_soft": "rgba(22, 163, 74, 0.12)",
+        "easy": "#2563EB",
+        "easy_soft": "rgba(37, 99, 235, 0.12)",
         "pill_bg": "#F1F5F9",
         "shadow": "0 8px 24px rgba(17, 24, 39, 0.07)",
     },
@@ -109,6 +113,8 @@ def apply_theme(theme_name: str) -> dict[str, str]:
         --sh-hard-soft: {p['hard_soft']};
         --sh-good: {p['good']};
         --sh-good-soft: {p['good_soft']};
+        --sh-easy: {p['easy']};
+        --sh-easy-soft: {p['easy_soft']};
         --sh-pill-bg: {p['pill_bg']};
         --sh-shadow: {p['shadow']};
       }}
@@ -1041,9 +1047,471 @@ def apply_theme(theme_name: str) -> dict[str, str]:
       }}
 
       /* ================================================================
+         SM-2 COUNTERS, PROGRESS BAR, 3D FLIP CARD, 4-RATING BUTTONS,
+         ACTIVE RECALL DIFF, QUIZ & ANALYTICS (ADDITIVE)
+         ================================================================ */
+      .sh-due-strip {{
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.5rem;
+        margin: 0.15rem 0 0.3rem 0;
+      }}
+      .sh-due-strip.has-leech {{
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }}
+      .sh-due-card {{
+        background: var(--sh-surface);
+        border: 1px solid var(--sh-border);
+        border-radius: 10px;
+        padding: 0.45rem 0.72rem;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.4rem;
+      }}
+      .sh-due-label {{
+        font-size: 0.74rem;
+        font-weight: 600;
+        color: var(--sh-muted);
+      }}
+      .sh-due-num {{
+        font-size: 1.18rem;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+      }}
+      .sh-due-new {{ border-left: 3px solid var(--sh-easy); }}
+      .sh-due-new .sh-due-num {{ color: var(--sh-easy); }}
+      .sh-due-learn {{ border-left: 3px solid var(--sh-hard); }}
+      .sh-due-learn .sh-due-num {{ color: var(--sh-hard); }}
+      .sh-due-today {{ border-left: 3px solid var(--sh-good); }}
+      .sh-due-today .sh-due-num {{ color: var(--sh-good); }}
+      .sh-due-leech {{ border-left: 3px solid var(--sh-again); background: var(--sh-again-soft); }}
+      .sh-due-leech .sh-due-num {{ color: var(--sh-again); }}
+
+      /* Thin Session Progress Bar */
+      .sh-progress-wrap {{
+        margin: 0.12rem 0 0.32rem 0;
+      }}
+      .sh-progress-meta {{
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 0.74rem;
+        color: var(--sh-muted);
+        margin-bottom: 0.22rem;
+        font-variant-numeric: tabular-nums;
+      }}
+      .sh-progress-meta strong {{
+        color: var(--sh-text);
+        font-weight: 600;
+      }}
+      .sh-progress-track {{
+        width: 100%;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--sh-surface-alt);
+        border: 1px solid var(--sh-border);
+        overflow: hidden;
+      }}
+      .sh-progress-fill {{
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, var(--sh-easy), var(--sh-good));
+        transition: width 260ms ease;
+      }}
+
+      /* 3D Flashcard Flip Stage */
+      .sh-card-scene {{
+        perspective: 1200px;
+        width: 100%;
+      }}
+      @keyframes shFlipInFront {{
+        0% {{ opacity: 0.45; transform: rotateY(-18deg) scale(0.985); }}
+        100% {{ opacity: 1; transform: rotateY(0deg) scale(1); }}
+      }}
+      @keyframes shFlipInBack {{
+        0% {{ opacity: 0.45; transform: rotateY(18deg) scale(0.985); }}
+        100% {{ opacity: 1; transform: rotateY(0deg) scale(1); }}
+      }}
+      .sh-flashcard-3d {{
+        transform-style: preserve-3d;
+        backface-visibility: hidden;
+        transition: border-color 140ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+      }}
+      .sh-face-front {{
+        animation: shFlipInFront 260ms cubic-bezier(0.22, 1, 0.36, 1);
+      }}
+      .sh-face-back {{
+        animation: shFlipInBack 280ms cubic-bezier(0.22, 1, 0.36, 1);
+      }}
+      .sh-flipping-out {{
+        transform: rotateY(75deg) scale(0.97) !important;
+        opacity: 0.45 !important;
+      }}
+      .sh-back-scroll {{
+        max-height: 330px;
+        overflow-y: auto;
+        padding-right: 0.35rem;
+        overscroll-behavior: contain;
+      }}
+      .sh-back-scroll::-webkit-scrollbar {{
+        width: 6px;
+      }}
+      .sh-back-scroll::-webkit-scrollbar-thumb {{
+        background: var(--sh-border-strong);
+        border-radius: 999px;
+      }}
+      .sh-pill-easy {{
+        background: var(--sh-easy-soft);
+        color: var(--sh-easy);
+        border-color: transparent;
+      }}
+      .sh-pill-leech {{
+        background: var(--sh-again-soft);
+        color: var(--sh-again);
+        border: 1px solid var(--sh-again);
+      }}
+      .sh-front-inline-row {{
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin: 0.1rem 0 0.45rem 0;
+      }}
+      .sh-ipa-badge {{
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.84rem;
+        color: var(--sh-muted);
+        background: var(--sh-surface-alt);
+        border: 1px solid var(--sh-border);
+        border-radius: 999px;
+        padding: 0.16rem 0.62rem;
+      }}
+      .sh-tts-btn {{
+        display: inline-flex;
+        align-items: center;
+        gap: 0.28rem;
+        background: var(--sh-input-bg);
+        color: var(--sh-input-text);
+        border: 1px solid var(--sh-border-strong);
+        border-radius: 999px;
+        padding: 0.2rem 0.68rem;
+        font-size: 0.78rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition: border-color 120ms ease, background-color 120ms ease, transform 80ms ease;
+      }}
+      .sh-tts-btn:hover {{
+        border-color: var(--sh-accent);
+        background: var(--sh-input-bg-alt);
+      }}
+      .sh-tts-btn:active {{
+        transform: scale(0.96);
+      }}
+      .sh-tts-mini {{
+        padding: 0.12rem 0.45rem;
+        font-size: 0.72rem;
+        margin-left: 0.45rem;
+        vertical-align: middle;
+      }}
+      .sh-hint-box {{
+        margin: 0.45rem auto 0.2rem auto;
+        max-width: 640px;
+        border: 1px dashed var(--sh-border-strong);
+        border-radius: 9px;
+        background: var(--sh-surface-alt);
+        text-align: left;
+        overflow: hidden;
+      }}
+      .sh-hint-box summary {{
+        cursor: pointer;
+        padding: 0.36rem 0.75rem;
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: var(--sh-muted);
+        user-select: none;
+        list-style: none;
+      }}
+      .sh-hint-box summary::-webkit-details-marker {{
+        display: none;
+      }}
+      .sh-hint-box summary:hover {{
+        color: var(--sh-text);
+      }}
+      .sh-hint-body {{
+        padding: 0 0.75rem 0.52rem 0.75rem;
+        font-size: 0.9rem;
+        line-height: 1.44;
+        color: var(--sh-text);
+      }}
+      .sh-back-head {{
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.48rem;
+        margin-bottom: 0.3rem;
+      }}
+      .sh-en-def-box {{
+        font-size: 0.92rem;
+        line-height: 1.44;
+        color: var(--sh-text);
+        background: var(--sh-surface-alt);
+        border: 1px solid var(--sh-border);
+        border-radius: 8px;
+        padding: 0.44rem 0.7rem;
+      }}
+      .sh-example-row {{
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.55rem;
+      }}
+      .sh-example-row .sh-example-text {{
+        flex: 1;
+        min-width: 0;
+      }}
+      .sh-hl-term {{
+        color: var(--sh-accent-text);
+        font-weight: 700;
+      }}
+      .sh-rel-group {{
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.32rem;
+        margin-top: 0.16rem;
+      }}
+      .sh-rel-chip {{
+        font-size: 0.74rem;
+        padding: 0.14rem 0.52rem;
+        border-radius: 6px;
+        background: var(--sh-pill-bg);
+        border: 1px solid var(--sh-border);
+        color: var(--sh-text);
+      }}
+
+      /* 4-Button Color-Coded SM-2 Rating Bar */
+      .st-key-btn_rate_again button,
+      .st-key-btn_rate_again [data-testid="stBaseButton-secondary"] {{
+        background-color: var(--sh-again-soft) !important;
+        border: 1.5px solid var(--sh-again) !important;
+        color: var(--sh-again) !important;
+      }}
+      .st-key-btn_rate_again button * {{
+        color: var(--sh-again) !important;
+        fill: var(--sh-again) !important;
+      }}
+      .st-key-btn_rate_again button:hover {{
+        background-color: var(--sh-again) !important;
+        color: #FFFFFF !important;
+      }}
+      .st-key-btn_rate_again button:hover * {{
+        color: #FFFFFF !important;
+      }}
+
+      .st-key-btn_rate_hard button,
+      .st-key-btn_rate_hard [data-testid="stBaseButton-secondary"] {{
+        background-color: var(--sh-hard-soft) !important;
+        border: 1.5px solid var(--sh-hard) !important;
+        color: var(--sh-hard) !important;
+      }}
+      .st-key-btn_rate_hard button * {{
+        color: var(--sh-hard) !important;
+        fill: var(--sh-hard) !important;
+      }}
+      .st-key-btn_rate_hard button:hover {{
+        background-color: var(--sh-hard) !important;
+        color: #111827 !important;
+      }}
+      .st-key-btn_rate_hard button:hover * {{
+        color: #111827 !important;
+      }}
+
+      .st-key-btn_rate_good button,
+      .st-key-btn_rate_good [data-testid="stBaseButton-secondary"] {{
+        background-color: var(--sh-good-soft) !important;
+        border: 1.5px solid var(--sh-good) !important;
+        color: var(--sh-good) !important;
+      }}
+      .st-key-btn_rate_good button * {{
+        color: var(--sh-good) !important;
+        fill: var(--sh-good) !important;
+      }}
+      .st-key-btn_rate_good button:hover {{
+        background-color: var(--sh-good) !important;
+        color: #FFFFFF !important;
+      }}
+      .st-key-btn_rate_good button:hover * {{
+        color: #FFFFFF !important;
+      }}
+
+      .st-key-btn_rate_easy button,
+      .st-key-btn_rate_easy [data-testid="stBaseButton-secondary"] {{
+        background-color: var(--sh-easy-soft) !important;
+        border: 1.5px solid var(--sh-easy) !important;
+        color: var(--sh-easy) !important;
+      }}
+      .st-key-btn_rate_easy button * {{
+        color: var(--sh-easy) !important;
+        fill: var(--sh-easy) !important;
+      }}
+      .st-key-btn_rate_easy button:hover {{
+        background-color: var(--sh-easy) !important;
+        color: #FFFFFF !important;
+      }}
+      .st-key-btn_rate_easy button:hover * {{
+        color: #FFFFFF !important;
+      }}
+
+      /* Active Recall Typing Diff & Quiz */
+      .sh-diff-box {{
+        background: var(--sh-surface-alt);
+        border: 1px solid var(--sh-border-strong);
+        border-radius: 10px;
+        padding: 0.65rem 0.9rem;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 1.08rem;
+        letter-spacing: 0.04em;
+        margin: 0.35rem 0;
+        line-height: 1.55;
+      }}
+      .sh-diff-ok {{
+        color: var(--sh-good);
+        font-weight: 700;
+      }}
+      .sh-diff-bad {{
+        color: var(--sh-again);
+        background: var(--sh-again-soft);
+        text-decoration: line-through;
+        padding: 0 2px;
+        border-radius: 3px;
+        font-weight: 700;
+      }}
+      .sh-diff-miss {{
+        color: var(--sh-easy);
+        background: var(--sh-easy-soft);
+        padding: 0 2px;
+        border-radius: 3px;
+        font-weight: 700;
+        text-decoration: underline;
+      }}
+
+      /* Motivation & Analytics Panel */
+      .sh-analytics-grid {{
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr)) 1.6fr;
+        gap: 0.6rem;
+        align-items: stretch;
+      }}
+      .sh-stat-tile {{
+        background: var(--sh-surface);
+        border: 1px solid var(--sh-border);
+        border-radius: 10px;
+        padding: 0.6rem 0.78rem;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }}
+      .sh-stat-k {{
+        font-size: 0.69rem;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--sh-muted);
+        font-weight: 600;
+      }}
+      .sh-stat-v {{
+        font-size: 1.45rem;
+        font-weight: 700;
+        color: var(--sh-text);
+        font-variant-numeric: tabular-nums;
+        margin: 0.14rem 0 0.08rem 0;
+      }}
+      .sh-stat-s {{
+        font-size: 0.74rem;
+        color: var(--sh-muted);
+      }}
+      .sh-mastery-bar {{
+        display: flex;
+        width: 100%;
+        height: 8px;
+        border-radius: 999px;
+        overflow: hidden;
+        background: var(--sh-surface-alt);
+        border: 1px solid var(--sh-border);
+        margin-top: 0.35rem;
+      }}
+      .sh-seg-mastered {{ background: var(--sh-good); height: 100%; }}
+      .sh-seg-reviewing {{ background: var(--sh-easy); height: 100%; }}
+      .sh-seg-learning {{ background: var(--sh-hard); height: 100%; }}
+      .sh-seg-new {{ background: transparent; height: 100%; }}
+      .sh-chart-7d {{
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 0.32rem;
+        height: 76px;
+        margin-top: 0.35rem;
+        padding-top: 0.35rem;
+      }}
+      .sh-bar-col {{
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 0.16rem;
+        height: 100%;
+        justify-content: flex-end;
+      }}
+      .sh-bar-val {{
+        font-size: 0.65rem;
+        color: var(--sh-muted);
+        font-variant-numeric: tabular-nums;
+      }}
+      .sh-bar-rect {{
+        width: 100%;
+        max-width: 26px;
+        min-height: 4px;
+        border-radius: 5px 5px 2px 2px;
+        background: var(--sh-easy);
+        opacity: 0.78;
+        transition: height 220ms ease;
+      }}
+      .sh-bar-rect.is-today {{
+        background: var(--sh-accent);
+        opacity: 1;
+      }}
+      .sh-bar-rect.is-zero {{
+        background: var(--sh-border);
+        opacity: 0.45;
+      }}
+      .sh-bar-lbl {{
+        font-size: 0.67rem;
+        color: var(--sh-muted);
+        font-weight: 600;
+      }}
+      .sh-bar-lbl.is-today {{
+        color: var(--sh-accent-text);
+      }}
+
+      /* ================================================================
          MOBILE RESPONSIVE RULES (<= 768px) — Zero Horizontal Scroll
          ================================================================ */
       @media (max-width: 768px) {{
+        .sh-due-strip,
+        .sh-due-strip.has-leech {{
+          grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+          gap: 0.4rem !important;
+        }}
+        .sh-analytics-grid {{
+          grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        }}
+        .sh-analytics-grid .sh-stat-chart {{
+          grid-column: span 2;
+        }}
+        .sh-back-scroll {{
+          max-height: 280px;
+        }}
         html, body, [data-testid="stAppViewContainer"], .stApp, [data-testid="stMain"] {{
           overflow-x: hidden !important;
           max-width: 100vw !important;

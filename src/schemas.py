@@ -41,7 +41,7 @@ COMMON_POS_TAGS: tuple[str, ...] = (
     "expression",
 )
 
-VALID_RATINGS: tuple[str, ...] = ("again", "hard", "good")
+VALID_RATINGS: tuple[str, ...] = ("again", "hard", "good", "easy")
 VALID_NAMESPACE_KINDS: tuple[str, ...] = ("vocab", "courses")
 
 DEFAULT_AI_PREFERENCES: dict[str, Any] = {
@@ -212,6 +212,10 @@ def default_state(default_language: str = "en") -> dict[str, Any]:
             "active_language": default_language,
             "speech_rate": 1.0,
             "ai": dict(DEFAULT_AI_PREFERENCES),
+        },
+        "study_stats": {
+            "daily_goal": 30,
+            "daily_log": {},
         },
         "namespaces": {
             "vocab": {

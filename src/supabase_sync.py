@@ -15,6 +15,7 @@ from typing import Any
 import requests
 
 from src.schemas import STATE_SCHEMA_VERSION, default_namespace_bucket, utc_now_iso
+from src.srs import normalize_card_progress, parse_iso_dt
 
 DEFAULT_RESET_REDIRECT_URL = (
     "https://study-app-2v7zfdzpmtgjaqwipszfhu.streamlit.app/?mode=reset"
@@ -170,6 +171,67 @@ def supabase_row_to_state(
             bucket["decks"][deck_id] = clean_deck
 
     return merged
+
+
+def merge_card_progress_rows_into_state(
+    state: dict[str, Any],
+    rows: list[dict[str, Any]],
+) -> int:
+    """Merge rows from `public.user_card_progress` into `state['namespaces']` when newer."""
+    if not isinstance(state, dict) or not isinstance(rows, list):
+        return 0
+    namespaces = state.setdefault("namespaces", {"vocab": {}, "courses": {}})
+    merged_count = 0
+
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ns_full = str(row.get("namespace") or "vocab.en").strip()
+        if "." in ns_full:
+            ns_kind, ns_key = ns_full.split(".", 1)
+        else:
+            ns_kind, ns_key = "vocab", ns_full
+        if ns_kind not in ("vocab", "courses") or not ns_key:
+            continue
+        card_id = str(row.get("card_id") or "").strip()
+        if not card_id:
+            continue
+
+        bucket = namespaces.setdefault(ns_kind, {}).setdefault(ns_key, default_namespace_bucket())
+        progress_map = bucket.setdefault("progress", {})
+        existing = progress_map.get(card_id)
+        remote_ts = parse_iso_dt(row.get("last_reviewed_at") or row.get("updated_at"))
+        local_ts = parse_iso_dt((existing or {}).get("last_reviewed_at")) if isinstance(existing, dict) else None
+
+        if local_ts is not None and remote_ts is not None and local_ts > remote_ts:
+            continue
+
+        base = normalize_card_progress(existing if isinstance(existing, dict) else None)
+        base.update(
+            {
+                "rating": str(row.get("last_rating") or base["rating"] or ""),
+                "ease_factor": float(row.get("ease_factor") if row.get("ease_factor") is not None else base["ease_factor"]),
+                "interval": float(row.get("interval_days") if row.get("interval_days") is not None else base["interval"]),
+                "interval_days": int(round(float(row.get("interval_days") if row.get("interval_days") is not None else base["interval"]))),
+                "repetitions": int(row.get("repetitions") if row.get("repetitions") is not None else base["repetitions"]),
+                "next_review_date": str(row.get("next_review_date") or base["next_review_date"] or ""),
+                "due_at": str(row.get("next_review_date") or base["due_at"] or ""),
+                "lapses": int(row.get("lapses") if row.get("lapses") is not None else base["lapses"]),
+                "consecutive_again": int(row.get("consecutive_again") if row.get("consecutive_again") is not None else base["consecutive_again"]),
+                "is_leech": bool(row.get("is_leech", base["is_leech"])),
+                "status": str(row.get("status") or base["status"] or "new"),
+                "last_reviewed_at": str(row.get("last_reviewed_at") or base["last_reviewed_at"] or ""),
+            }
+        )
+        progress_map[card_id] = base
+        review_queue = bucket.setdefault("review_queue", [])
+        if base["rating"] in ("again", "hard") and card_id not in review_queue:
+            review_queue.append(card_id)
+        elif base["rating"] in ("good", "easy") and card_id in review_queue:
+            review_queue[:] = [cid for cid in review_queue if cid != card_id]
+        merged_count += 1
+
+    return merged_count
 
 
 # ------------------------------------------------------------------
@@ -739,3 +801,139 @@ class SupabaseSyncClient:
             return SyncResult(ok=True, session=active_session, message="Buluta kaydedildi.")
         except (requests.RequestException, ValueError, OSError):
             return SyncResult(ok=False, message="Buluta yazılamadı — yerel oturum korundu.", session=active_session)
+
+    def upsert_card_progress(
+        self,
+        session: SupabaseSession,
+        namespace: str,
+        card_id: str,
+        record: dict[str, Any],
+    ) -> SyncResult:
+        """Upsert one SM-2 card record into `public.user_card_progress` under RLS."""
+        if not self.config.configured:
+            return SyncResult(ok=False, message="Supabase yapılandırılmamış.")
+        norm = normalize_card_progress(record)
+        row_payload = {
+            "user_id": session.user_id,
+            "namespace": str(namespace or "vocab.en"),
+            "card_id": str(card_id),
+            "ease_factor": float(norm["ease_factor"]),
+            "interval_days": float(norm["interval"]),
+            "repetitions": int(norm["repetitions"]),
+            "next_review_date": norm["next_review_date"] or utc_now_iso(),
+            "lapses": int(norm["lapses"]),
+            "consecutive_again": int(norm["consecutive_again"]),
+            "is_leech": bool(norm["is_leech"]),
+            "status": str(norm["status"] or "new"),
+            "last_rating": str(norm["rating"] or "") or None,
+            "last_reviewed_at": norm["last_reviewed_at"] or utc_now_iso(),
+            "updated_at": utc_now_iso(),
+        }
+
+        def _do_upsert(tok: str) -> requests.Response:
+            headers = self._base_headers(tok)
+            headers["Prefer"] = "resolution=merge-duplicates,return=minimal"
+            return requests.post(
+                f"{self.config.url}/rest/v1/user_card_progress",
+                params={"on_conflict": "user_id,namespace,card_id"},
+                headers=headers,
+                json=row_payload,
+                timeout=self.config.timeout_seconds,
+            )
+
+        active_session = session
+        try:
+            resp = _do_upsert(active_session.access_token)
+            if resp.status_code == 401 and active_session.refresh_token:
+                refreshed = self.refresh_session(active_session)
+                if refreshed.ok and refreshed.session:
+                    active_session = refreshed.session
+                    resp = _do_upsert(active_session.access_token)
+            if not resp.ok:
+                return SyncResult(ok=False, message=self._extract_error(resp), session=active_session)
+            return SyncResult(ok=True, session=active_session, message="Kart ilerlemesi buluta kaydedildi.")
+        except (requests.RequestException, ValueError, OSError):
+            return SyncResult(ok=False, message="Kart ilerlemesi buluta yazılamadı.", session=active_session)
+
+    def delete_card_progress(
+        self,
+        session: SupabaseSession,
+        namespace: str,
+        card_id: str,
+    ) -> SyncResult:
+        """Delete a card progress row from `public.user_card_progress` (used by Undo on new cards)."""
+        if not self.config.configured:
+            return SyncResult(ok=False, message="Supabase yapılandırılmamış.")
+
+        def _do_delete(tok: str) -> requests.Response:
+            return requests.delete(
+                f"{self.config.url}/rest/v1/user_card_progress",
+                params={
+                    "user_id": f"eq.{session.user_id}",
+                    "namespace": f"eq.{namespace}",
+                    "card_id": f"eq.{card_id}",
+                },
+                headers=self._base_headers(tok),
+                timeout=self.config.timeout_seconds,
+            )
+
+        active_session = session
+        try:
+            resp = _do_delete(active_session.access_token)
+            if resp.status_code == 401 and active_session.refresh_token:
+                refreshed = self.refresh_session(active_session)
+                if refreshed.ok and refreshed.session:
+                    active_session = refreshed.session
+                    resp = _do_delete(active_session.access_token)
+            if not resp.ok:
+                return SyncResult(ok=False, message=self._extract_error(resp), session=active_session)
+            return SyncResult(ok=True, session=active_session)
+        except (requests.RequestException, ValueError, OSError):
+            return SyncResult(ok=False, message="Kart ilerlemesi buluttan silinemedi.", session=active_session)
+
+    def load_card_progress_rows(
+        self,
+        session: SupabaseSession,
+        namespace: str = "",
+    ) -> SyncResult:
+        """Fetch all SM-2 card progress rows for the signed-in user from `public.user_card_progress`."""
+        if not self.config.configured:
+            return SyncResult(ok=False, message="Supabase yapılandırılmamış.")
+
+        params: dict[str, str] = {
+            "user_id": f"eq.{session.user_id}",
+            "select": (
+                "namespace,card_id,ease_factor,interval_days,repetitions,"
+                "next_review_date,lapses,consecutive_again,is_leech,status,"
+                "last_rating,last_reviewed_at,updated_at"
+            ),
+        }
+        if namespace:
+            params["namespace"] = f"eq.{namespace}"
+
+        def _do_get(tok: str) -> requests.Response:
+            return requests.get(
+                f"{self.config.url}/rest/v1/user_card_progress",
+                params=params,
+                headers=self._base_headers(tok),
+                timeout=self.config.timeout_seconds,
+            )
+
+        active_session = session
+        try:
+            resp = _do_get(active_session.access_token)
+            if resp.status_code == 401 and active_session.refresh_token:
+                refreshed = self.refresh_session(active_session)
+                if refreshed.ok and refreshed.session:
+                    active_session = refreshed.session
+                    resp = _do_get(active_session.access_token)
+            if not resp.ok:
+                return SyncResult(ok=False, message=self._extract_error(resp), session=active_session)
+            rows = resp.json()
+            return SyncResult(
+                ok=True,
+                data={"rows": rows if isinstance(rows, list) else []},
+                session=active_session,
+            )
+        except (requests.RequestException, ValueError, OSError):
+            return SyncResult(ok=False, message="Kart ilerlemeleri buluttan okunamadı.", session=active_session)
