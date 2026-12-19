@@ -11,10 +11,13 @@ Core features:
 
 from __future__ import annotations
 
+import copy
 import html
 import importlib
 import random
 import sys
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -27,9 +30,12 @@ try:
 except ImportError:
     stx = None
 
-_COOKIE_AT = "sh_sb_access_token"
-_COOKIE_RT = "sh_sb_refresh_token"
-_COOKIE_DAYS = 30
+SESSION_DURATION_SECONDS = 30 * 60  # 30 dakika
+_COOKIE_UID = "sh_user_id"
+_COOKIE_EMAIL = "sh_email"
+_COOKIE_EXP = "sh_expires_at"
+_COOKIE_TOK = "sh_token"
+_COOKIE_RTOK = "sh_refresh_token"
 
 _WATCHED_MODULES: tuple[str, ...] = (
     "src.schemas",
@@ -162,12 +168,49 @@ def _vocab_mtime_signature(storage: StudyHubStorage, lang_code: str) -> tuple[tu
     )
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
 def _load_vocab_cached(
     base_dir_str: str, lang_code: str, mtime_sig: tuple[tuple[str, float], ...]
 ) -> list[dict[str, Any]]:
     _ = mtime_sig
     return StudyHubStorage(base_dir_str).load_vocab_entries(lang_code)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _get_sorted_terms_cached(
+    base_dir_str: str, lang_code: str, mtime_sig: tuple[tuple[str, float], ...]
+) -> list[str]:
+    entries = _load_vocab_cached(base_dir_str, lang_code, mtime_sig)
+    return sorted({e["term"] for e in entries if e.get("term")}, key=str.lower)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _get_avail_pos_cached(
+    base_dir_str: str, lang_code: str, mtime_sig: tuple[tuple[str, float], ...]
+) -> list[str]:
+    entries = _load_vocab_cached(base_dir_str, lang_code, mtime_sig)
+    return sorted({e.get("pos", "unspecified") for e in entries})
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _filter_vocab_static_cached(
+    base_dir_str: str,
+    lang_code: str,
+    mtime_sig: tuple[tuple[str, float], ...],
+    level_filter: str = "ALL",
+    group_filter: str = "ALL",
+    pos_filter: str = "ALL",
+) -> list[dict[str, Any]]:
+    entries = _load_vocab_cached(base_dir_str, lang_code, mtime_sig)
+    if level_filter == "ALL" and group_filter == "ALL" and pos_filter == "ALL":
+        return entries
+    return [
+        e
+        for e in entries
+        if (level_filter == "ALL" or e.get("level") == level_filter)
+        and (group_filter == "ALL" or e.get("group") == group_filter)
+        and (pos_filter == "ALL" or e.get("pos") == pos_filter)
+    ]
 
 
 def _init_session_defaults() -> None:
@@ -223,6 +266,23 @@ def _init_session_defaults() -> None:
         "card_appearance_seed": 1,
         "_pending_cookie_action": None,
         "_logged_out_this_run": False,
+        "is_authenticated": False,
+        "user_id": "",
+        "user_email": "",
+        "quiz_filter_sig": None,
+        "quiz_card_ids": [],
+        "quiz_pos": 0,
+        "quiz_answered": False,
+        "quiz_selected": None,
+        "quiz_score_correct": 0,
+        "quiz_score_total": 0,
+        "quiz_current_card_id": None,
+        "quiz_built_dir": "",
+        "quiz_options": [],
+        "quiz_correct_text": "",
+        "quiz_prompt": "",
+        "quiz_prompt_level": "",
+        "quiz_prompt_pos": "",
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -257,52 +317,182 @@ def _jump_to_leeches() -> None:
     st.session_state["card_flipped"] = False
 
 
-def _read_auth_cookies(cm: Any) -> tuple[str, str]:
-    """Read Supabase auth tokens from `st.context.cookies` first, falling back to CookieManager."""
-    at = ""
-    rt = ""
+def get_cookie_manager() -> Any:
+    """Create a per-run CookieManager safely (avoids cross-user cookie leakage on Streamlit Cloud)."""
+    if stx is None:
+        return None
+    try:
+        return stx.CookieManager(key="sh_cookie_mgr")
+    except Exception:
+        return None
+
+
+def _read_auth_cookies(cm: Any) -> dict[str, str]:
+    """Read 30-minute Study Hub auth cookies from `st.context.cookies` first, falling back to CookieManager."""
+    keys = (_COOKIE_UID, _COOKIE_EMAIL, _COOKIE_EXP, _COOKIE_TOK, _COOKIE_RTOK)
+    out: dict[str, str] = {k: "" for k in keys}
     try:
         ctx_cookies = getattr(st.context, "cookies", None)
         if ctx_cookies is not None:
-            at = str(ctx_cookies.get(_COOKIE_AT) or "").strip()
-            rt = str(ctx_cookies.get(_COOKIE_RT) or "").strip()
+            for k in keys:
+                val = ctx_cookies.get(k)
+                if val is not None:
+                    out[k] = str(val).strip()
     except Exception:
         pass
-    if cm is not None and (not at or not rt):
+    if cm is not None and (not out[_COOKIE_UID] or not out[_COOKIE_EXP]):
         try:
-            if not at:
-                at = str(cm.get(_COOKIE_AT) or "").strip()
-            if not rt:
-                rt = str(cm.get(_COOKIE_RT) or "").strip()
+            all_ck = cm.get_all(key="sh_ck_get_all") or {}
+            if isinstance(all_ck, dict):
+                for k in keys:
+                    if not out[k] and all_ck.get(k) is not None:
+                        out[k] = str(all_ck.get(k)).strip()
         except Exception:
             pass
-    return at, rt
+    return out
+
+
+def save_login_cookie(
+    cm: Any,
+    user_id: str,
+    email: str,
+    access_token: str = "",
+    refresh_token: str = "",
+) -> None:
+    """Persist 30-minute Supabase auth cookies (`max_age=1800`) and mark session authenticated."""
+    expires_at = time.time() + SESSION_DURATION_SECONDS
+    exp_dt = datetime.now() + timedelta(seconds=SESSION_DURATION_SECONDS)
+    if cm is not None:
+        try:
+            cm.set(_COOKIE_UID, user_id, key="set_uid", max_age=SESSION_DURATION_SECONDS, expires_at=exp_dt, same_site="lax")
+            cm.set(_COOKIE_EMAIL, email, key="set_email", max_age=SESSION_DURATION_SECONDS, expires_at=exp_dt, same_site="lax")
+            cm.set(_COOKIE_EXP, str(expires_at), key="set_exp", max_age=SESSION_DURATION_SECONDS, expires_at=exp_dt, same_site="lax")
+            if access_token:
+                cm.set(_COOKIE_TOK, access_token, key="set_tok", max_age=SESSION_DURATION_SECONDS, expires_at=exp_dt, same_site="lax")
+            if refresh_token:
+                cm.set(_COOKIE_RTOK, refresh_token, key="set_rtok", max_age=SESSION_DURATION_SECONDS, expires_at=exp_dt, same_site="lax")
+        except Exception:
+            pass
+    st.session_state["user_id"] = user_id
+    st.session_state["user_email"] = email
+    st.session_state["is_authenticated"] = True
+
+
+def clear_login_cookie(cm: Any) -> None:
+    """Delete all 30-minute auth cookies and clear in-memory authentication state."""
+    if cm is not None:
+        for k in (_COOKIE_UID, _COOKIE_EMAIL, _COOKIE_EXP, _COOKIE_TOK, _COOKIE_RTOK):
+            try:
+                cm.delete(k, key=f"del_{k}")
+            except Exception:
+                pass
+    st.session_state["is_authenticated"] = False
+    st.session_state["user_id"] = ""
+    st.session_state["user_email"] = ""
+    st.session_state["supabase_session"] = None
+    st.session_state["cloud_state"] = None
+    st.session_state["_session_hydrated"] = False
 
 
 def _flush_pending_cookie_action(cm: Any) -> None:
-    """Commit queued set/clear cookie operations without forcing an interrupting rerun."""
+    """Commit queued set/clear cookie operations cleanly without interrupting reruns."""
     action = st.session_state.get("_pending_cookie_action")
     if not action or cm is None:
         return
-    kind, at, rt = action
-    try:
-        if kind == "set" and at:
-            exp = datetime.now() + timedelta(days=_COOKIE_DAYS)
-            cm.set(_COOKIE_AT, at, expires_at=exp, key="sh_ck_set_at")
-            if rt:
-                cm.set(_COOKIE_RT, rt, expires_at=exp, key="sh_ck_set_rt")
-        elif kind == "clear":
-            try:
-                cm.delete(_COOKIE_AT, key="sh_ck_del_at")
-            except Exception:
-                pass
-            try:
-                cm.delete(_COOKIE_RT, key="sh_ck_del_rt")
-            except Exception:
-                pass
-    except Exception:
-        pass
+    kind = action[0]
+    if kind == "set":
+        _, uid, email, at, rt = action
+        save_login_cookie(cm, uid, email, at, rt)
+    elif kind == "clear":
+        clear_login_cookie(cm)
     st.session_state["_pending_cookie_action"] = None
+
+
+def restore_session_from_cookie(
+    cm: Any,
+    sb_client: SupabaseSyncClient,
+    base_reader: StudyHubStorage,
+    default_lang: str,
+) -> bool:
+    """Restore authenticated Supabase session from 30-minute cookie if still valid."""
+    if st.session_state.get("supabase_session") is not None:
+        st.session_state["is_authenticated"] = True
+        return True
+    if st.session_state.get("_logged_out_this_run"):
+        return False
+
+    cookies = _read_auth_cookies(cm)
+    uid = cookies.get(_COOKIE_UID, "")
+    email = cookies.get(_COOKIE_EMAIL, "")
+    exp_str = cookies.get(_COOKIE_EXP, "")
+    tok = cookies.get(_COOKIE_TOK, "")
+    rtok = cookies.get(_COOKIE_RTOK, "")
+
+    if not uid or not exp_str:
+        return False
+
+    try:
+        is_valid_window = time.time() < float(exp_str)
+    except ValueError:
+        is_valid_window = False
+
+    if not is_valid_window:
+        st.session_state["_pending_cookie_action"] = ("clear",)
+        st.session_state["_logged_out_this_run"] = True
+        return False
+
+    from src.supabase_sync import SupabaseSession as _SbSess
+
+    session_obj: Any = None
+    if sb_client.config.configured and (tok or rtok):
+        restored = sb_client.set_session(tok, rtok)
+        if restored.ok and restored.session:
+            session_obj = restored.session
+            if (restored.data or {}).get("refreshed"):
+                st.session_state["_pending_cookie_action"] = (
+                    "set",
+                    session_obj.user_id,
+                    session_obj.email,
+                    session_obj.access_token,
+                    session_obj.refresh_token,
+                )
+        else:
+            # Valid cookie window fallback if server was transiently unreachable
+            session_obj = _SbSess(uid, email, tok, rtok)
+    else:
+        session_obj = _SbSess(uid, email, tok, rtok)
+
+    _hydrate_cloud_state_for_session(base_reader, sb_client, session_obj, default_lang, ui_lang="tr")
+    st.session_state["user_id"] = session_obj.user_id
+    st.session_state["user_email"] = session_obj.email
+    st.session_state["is_authenticated"] = True
+    return True
+
+
+def _sync_cloud_async(
+    sb_client: Any,
+    session: Any,
+    clean_state: dict[str, Any] | None = None,
+    lang_code: str = "",
+    card_id: str = "",
+    record: dict[str, Any] | None = None,
+) -> None:
+    """Persist Supabase progress on a background daemon thread so quiz clicks never block."""
+    if sb_client is None or session is None or not getattr(sb_client.config, "configured", False):
+        return
+    state_copy = copy.deepcopy(clean_state) if isinstance(clean_state, dict) else None
+    rec_copy = copy.deepcopy(record) if isinstance(record, dict) else None
+
+    def _worker() -> None:
+        try:
+            if state_copy is not None:
+                sb_client.save_user_progress(session, state_copy)
+            if lang_code and card_id and rec_copy is not None:
+                sb_client.upsert_card_progress(session, f"vocab.{lang_code}", card_id, rec_copy)
+        except Exception:
+            pass
+
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 def _hydrate_cloud_state_for_session(
@@ -362,6 +552,8 @@ def _sync_card_progress_cloud(
         if res.session.access_token != active_sess.access_token:
             st.session_state["_pending_cookie_action"] = (
                 "set",
+                res.session.user_id,
+                res.session.email,
                 res.session.access_token,
                 res.session.refresh_token,
             )
@@ -781,10 +973,13 @@ def _render_sidebar(
                 sb_client.sign_out(sb_session)
                 st.session_state["supabase_session"] = None
                 st.session_state["cloud_state"] = None
+                st.session_state["is_authenticated"] = False
+                st.session_state["user_id"] = ""
+                st.session_state["user_email"] = ""
                 st.session_state["supabase_sync_status"] = ""
                 st.session_state["_session_hydrated"] = False
                 st.session_state["_logged_out_this_run"] = True
-                st.session_state["_pending_cookie_action"] = ("clear", "", "")
+                st.session_state["_pending_cookie_action"] = ("clear",)
                 st.rerun()
 
     def _safe_secret(name: str) -> str:
@@ -915,6 +1110,251 @@ def _persist_resume_checkpoint(
     )
 
 
+# ----------------------------------------------------------------------
+# Quick Quiz (@st.fragment + Fixed Question State + Non-Blocking Callbacks)
+# ----------------------------------------------------------------------
+
+
+def _init_or_reset_quiz(pool_cards: list[dict[str, Any]], filter_signature: str) -> None:
+    """Initialize or reset the frozen quiz card order ONLY when the filter signature changes."""
+    if st.session_state.get("quiz_filter_sig") != filter_signature:
+        card_ids = [c["id"] for c in pool_cards if c.get("id")]
+        random.shuffle(card_ids)
+        st.session_state["quiz_filter_sig"] = filter_signature
+        st.session_state["quiz_card_ids"] = card_ids
+        st.session_state["quiz_pos"] = 0
+        st.session_state["quiz_answered"] = False
+        st.session_state["quiz_selected"] = None
+        st.session_state["quiz_score_correct"] = 0
+        st.session_state["quiz_score_total"] = 0
+        st.session_state["quiz_current_card_id"] = None
+        st.session_state["quiz_built_dir"] = ""
+        st.session_state["quiz_options"] = []
+        st.session_state["quiz_correct_text"] = ""
+        st.session_state["quiz_prompt"] = ""
+        st.session_state["quiz_prompt_level"] = ""
+        st.session_state["quiz_prompt_pos"] = ""
+
+
+def _build_quiz_options_once(
+    current_card: dict[str, Any],
+    primary_pool: list[dict[str, Any]],
+    all_entries: list[dict[str, Any]],
+    direction: str,
+) -> None:
+    """Generate and freeze the 4 options once per active card (never regenerate on option click)."""
+    card_id = current_card["id"]
+    if (
+        st.session_state.get("quiz_current_card_id") == card_id
+        and st.session_state.get("quiz_built_dir") == direction
+        and st.session_state.get("quiz_options")
+    ):
+        return
+    q_data = build_quiz_question(
+        card=current_card,
+        primary_pool=primary_pool,
+        fallback_pool=all_entries,
+        direction=direction,
+        seed=random.randint(1, 999_999),
+    )
+    st.session_state["quiz_current_card_id"] = card_id
+    st.session_state["quiz_built_dir"] = direction
+    st.session_state["quiz_options"] = list(q_data["options"])
+    st.session_state["quiz_correct_text"] = str(q_data["correct_text"])
+    st.session_state["quiz_prompt"] = str(q_data["prompt"])
+    st.session_state["quiz_prompt_level"] = str(q_data["level"])
+    st.session_state["quiz_prompt_pos"] = str(q_data["pos"])
+
+
+def _select_quiz_answer_cb(
+    chosen_option: str,
+    storage: StudyHubStorage,
+    state: dict[str, Any],
+    lang_code: str,
+    card_id: str,
+) -> None:
+    """Record the user's choice WITHOUT advancing the question or mutating the option list."""
+    if st.session_state.get("quiz_answered"):
+        return
+    st.session_state["quiz_answered"] = True
+    st.session_state["quiz_selected"] = chosen_option
+    st.session_state["quiz_score_total"] = int(st.session_state.get("quiz_score_total") or 0) + 1
+    is_right = chosen_option == st.session_state.get("quiz_correct_text")
+    if is_right:
+        st.session_state["quiz_score_correct"] = int(st.session_state.get("quiz_score_correct") or 0) + 1
+        st.session_state["session_completed_count"] = int(st.session_state.get("session_completed_count") or 0) + 1
+
+    # Update local in-memory state immediately, then sync Supabase asynchronously (non-blocking)
+    from src.srs import compute_sm2, normalize_card_progress
+
+    bucket = storage.ensure_namespace(state, "vocab", lang_code)
+    prev = bucket["progress"].get(card_id)
+    was_new = normalize_card_progress(prev)["status"] == "new"
+    new_rec = compute_sm2(prev, "good" if is_right else "again")
+    bucket["progress"][card_id] = new_rec
+    rq = bucket.setdefault("review_queue", [])
+    if is_right:
+        rq[:] = [cid for cid in rq if cid != card_id]
+    elif card_id not in rq:
+        rq.append(card_id)
+    storage._bump_daily_log(state, delta=1, kind="new" if was_new else "review")
+    st.session_state["cloud_state"] = state
+    _sync_cloud_async(
+        st.session_state.get("_active_sb_client"),
+        st.session_state.get("supabase_session"),
+        clean_state=state,
+        lang_code=lang_code,
+        card_id=card_id,
+        record=new_rec,
+    )
+
+
+def _next_quiz_question_cb() -> None:
+    """Advance to the next question ONLY when 'Sonraki Soru →' is clicked."""
+    st.session_state["quiz_pos"] = int(st.session_state.get("quiz_pos") or 0) + 1
+    st.session_state["quiz_answered"] = False
+    st.session_state["quiz_selected"] = None
+    st.session_state["quiz_current_card_id"] = None
+    st.session_state["quiz_options"] = []
+    st.session_state["card_appearance_seed"] = int(st.session_state.get("card_appearance_seed") or 1) + 1
+
+
+def _reset_quiz_cb() -> None:
+    """Reset the active quiz so a fresh shuffled order is generated."""
+    st.session_state["quiz_filter_sig"] = None
+    st.session_state["quiz_answered"] = False
+    st.session_state["quiz_selected"] = None
+    st.session_state["quiz_current_card_id"] = None
+    st.session_state["quiz_options"] = []
+
+
+@st.fragment
+def _render_quick_quiz_fragment(
+    pool_cards: list[dict[str, Any]],
+    entries_by_id: dict[str, dict[str, Any]],
+    all_entries: list[dict[str, Any]],
+    filter_base_sig: str,
+    storage: StudyHubStorage,
+    state: dict[str, Any],
+    lang_code: str,
+    speech_locale: str,
+    speech_rate_val: float,
+) -> None:
+    """Isolated instant-response Quick Quiz fragment with pinned active card & options."""
+    if not pool_cards:
+        st.warning("Bu filtreye uygun kelime bulunamadı.")
+        return
+
+    q_top = st.columns([2.2, 1.1, 1.1], gap="small")
+    with q_top[0]:
+        q_dir = st.radio(
+            "Soru Yönü",
+            options=["en_to_tr", "tr_to_en"],
+            format_func=lambda k: "İngilizce → Türkçe" if k == "en_to_tr" else "Türkçe → İngilizce",
+            horizontal=True,
+            key="quiz_direction",
+            label_visibility="collapsed",
+        )
+    full_sig = f"{filter_base_sig}|{q_dir}"
+    _init_or_reset_quiz(pool_cards, full_sig)
+
+    score_ok = int(st.session_state.get("quiz_score_correct") or 0)
+    score_tot = int(st.session_state.get("quiz_score_total") or 0)
+    with q_top[1]:
+        st.html(
+            f'<div class="sh-pill sh-pill-accent" style="width:100%;justify-content:center;padding:0.42rem;">'
+            f"Skor: {score_ok} / {score_tot}</div>"
+        )
+    with q_top[2]:
+        st.button("Skoru Sıfırla", key="btn_quiz_reset", width="stretch", on_click=_reset_quiz_cb)
+
+    card_ids: list[str] = list(st.session_state.get("quiz_card_ids") or [])
+    pos = int(st.session_state.get("quiz_pos") or 0)
+
+    if pos >= len(card_ids):
+        st.success(f"🎉 Test tamamlandı! Skor: {score_ok} / {score_tot}")
+        st.button("Yeniden Başlat", type="primary", width="stretch", key="btn_quiz_restart", on_click=_reset_quiz_cb)
+        return
+
+    active_id = card_ids[pos]
+    current_card = entries_by_id.get(active_id)
+    if current_card is None:
+        _next_quiz_question_cb()
+        st.rerun(scope="fragment")
+        return
+
+    _build_quiz_options_once(current_card, pool_cards, all_entries, q_dir)
+
+    answered = bool(st.session_state.get("quiz_answered"))
+    selected = st.session_state.get("quiz_selected")
+    options: list[str] = list(st.session_state.get("quiz_options") or [])
+    correct_text = str(st.session_state.get("quiz_correct_text") or "")
+    prompt_text = str(st.session_state.get("quiz_prompt") or "")
+    prompt_level = str(st.session_state.get("quiz_prompt_level") or "")
+    prompt_pos = str(st.session_state.get("quiz_prompt_pos") or "")
+
+    st.html(
+        '<div class="sh-panel">'
+        '<div class="sh-card-top">'
+        '<div class="sh-pill-row">'
+        f'<span class="sh-pill sh-pill-accent">{html.escape(prompt_level)}</span>'
+        f'<span class="sh-pill">Tür: {html.escape(prompt_pos)}</span>'
+        "</div>"
+        f'<div class="sh-counter">Soru {pos + 1} / {len(card_ids)}</div>'
+        "</div>"
+        f'<div class="sh-term" style="font-size:1.6rem;text-align:center;margin:0.55rem 0;">{html.escape(prompt_text)}</div>'
+        "</div>"
+    )
+
+    letters = ("A", "B", "C", "D")
+    col_left, col_right = st.columns(2, gap="small")
+    cols = (col_left, col_right, col_left, col_right)
+
+    for o_idx, opt_txt in enumerate(options):
+        prefix = ""
+        if answered:
+            if opt_txt == correct_text:
+                prefix = "✓ "
+            elif opt_txt == selected and opt_txt != correct_text:
+                prefix = "✗ "
+        with cols[o_idx]:
+            st.button(
+                f"{prefix}{letters[o_idx]}) {opt_txt}",
+                key=f"quiz_opt_{active_id}_{o_idx}",
+                width="stretch",
+                disabled=answered,
+                on_click=_select_quiz_answer_cb,
+                args=(opt_txt, storage, state, lang_code, active_id),
+            )
+
+    if answered:
+        if selected == correct_text:
+            st.success(f"✓ Doğru cevap! ({correct_text})")
+        else:
+            st.error(f"✗ Yanlış! Doğru cevap: {correct_text}")
+
+        appearance_seed = int(st.session_state.get("card_appearance_seed") or 1)
+        details = extract_card_details(current_card, seed=appearance_seed)
+        if details["examples"]:
+            st.html(
+                f'<div class="sh-example-box">{highlight_term_html(details["examples"][0], str(current_card.get("term") or ""))}</div>'
+            )
+        st.button(
+            "Sonraki Soru →",
+            type="primary",
+            key="btn_quiz_next",
+            width="stretch",
+            on_click=_next_quiz_question_cb,
+        )
+
+    mount_flashcard_interactions(
+        term=str(current_card.get("term") or ""),
+        speech_locale=speech_locale,
+        speech_rate=speech_rate_val,
+        enable_shortcuts=False,
+    )
+
+
 def _render_study_workspace(
     storage: StudyHubStorage,
     state: dict[str, Any],
@@ -952,8 +1392,13 @@ def _render_study_workspace(
         return
 
     entries_by_id = {e["id"]: e for e in entries}
-    all_terms = sorted({e["term"] for e in entries if e.get("term")}, key=str.lower)
+    mtime_sig = _vocab_mtime_signature(storage, lang_code)
+    all_terms = _get_sorted_terms_cached(str(BASE_DIR), lang_code, mtime_sig)
     search_ph = "Kelime yazın..." if ui_lang == "tr" else "Type a word..."
+    sel_level = "ALL"
+    sel_group = "ALL"
+    sel_pos = "ALL"
+    selected_deck_id = ""
 
     # Balanced 3-column top control & search bar:
     # Col 1 (left): Study Scope + Audio Speed | Col 2 (mid): Shuffle + Queue | Col 3 (right): Autocomplete Search
@@ -1245,7 +1690,7 @@ def _render_study_workspace(
                 session_cards = [entries_by_id[cid] for cid in (deck.get("card_ids") or []) if cid in entries_by_id]
             export_slug = f"{lang_code}_{selected_deck_id}"
     else:
-        avail_pos = sorted({e.get("pos", "unspecified") for e in entries})
+        avail_pos = _get_avail_pos_cached(str(BASE_DIR), lang_code, mtime_sig)
         f_cols = st.columns([1.15, 1.55, 1.3, 1.6], gap="small")
         with f_cols[0]:
             sel_level = st.selectbox(
@@ -1280,12 +1725,8 @@ def _render_study_workspace(
         if selected_term:
             session_cards = [e for e in entries if e["term"] == selected_term]
         else:
-            session_cards = _filter_vocab_entries(
-                entries=entries,
-                level_filter=sel_level,
-                group_filter=sel_group,
-                pos_filter=sel_pos,
-                progress_map=progress_map,
+            session_cards = _filter_vocab_static_cached(
+                str(BASE_DIR), lang_code, mtime_sig, sel_level, sel_group, sel_pos
             )
 
     current_study_term = st.session_state.get("study_search")
@@ -1685,110 +2126,23 @@ def _render_study_workspace(
         )
 
     # ------------------------------------------------------------------
-    # MODE 3: Hızlı Test (4-Option Multiple Choice Quiz)
+    # MODE 3: Hızlı Test (@st.fragment — Fixed Card State, Instant Response)
     # ------------------------------------------------------------------
     elif act_mode == "quiz":
-        qs = st.session_state.get("quiz_state") or {"score": 0, "answered": 0, "selected": None, "seed": 1}
-        q_top = st.columns([2.2, 1.2, 1.0], gap="small")
-        with q_top[0]:
-            q_dir = st.radio(
-                "Soru Yönü",
-                options=["en_to_tr", "tr_to_en"],
-                format_func=lambda k: "İngilizce → Türkçe" if k == "en_to_tr" else "Türkçe → İngilizce",
-                horizontal=True,
-                key="quiz_direction",
-                label_visibility="collapsed",
-            )
-        with q_top[1]:
-            st.html(
-                f'<div class="sh-pill sh-pill-accent" style="width:100%;justify-content:center;padding:0.42rem;">'
-                f'Skor: {int(qs.get("score", 0))} / {int(qs.get("answered", 0))}</div>'
-            )
-        with q_top[2]:
-            if st.button("Skoru Sıfırla", key="btn_quiz_reset", width="stretch"):
-                st.session_state["quiz_state"] = {"score": 0, "answered": 0, "selected": None, "seed": random.randint(1, 9999)}
-                st.rerun()
-
-        q_data = build_quiz_question(
-            card=card,
-            primary_pool=session_cards,
-            fallback_pool=entries,
-            direction=q_dir,
-            seed=int(qs.get("seed", 1)),
+        quiz_filter_base_sig = (
+            f"{lang_code}|{study_mode}|{selected_deck_id}|"
+            f"{sel_level}|{sel_group}|{sel_pos}|{selected_term or ''}"
         )
-        st.html(
-            '<div class="sh-panel">'
-            '<div class="sh-card-top">'
-            '<div class="sh-pill-row">'
-            f'<span class="sh-pill sh-pill-accent">{html.escape(q_data["level"])}</span>'
-            f'<span class="sh-pill">Tür: {html.escape(q_data["pos"])}</span>'
-            "</div>"
-            f'<div class="sh-counter">{idx + 1} / {len(session_cards)}</div>'
-            "</div>"
-            f'<div class="sh-term" style="font-size:1.6rem;text-align:center;margin:0.55rem 0;">{html.escape(q_data["prompt"])}</div>'
-            "</div>"
-        )
-
-        selected_opt = qs.get("selected")
-        opt_cols = st.columns(2, gap="small")
-        letters = ("A", "B", "C", "D")
-        for o_idx, opt_txt in enumerate(q_data["options"]):
-            col_obj = opt_cols[o_idx % 2]
-            with col_obj:
-                if selected_opt is None:
-                    if st.button(
-                        f"{letters[o_idx]}) {opt_txt}",
-                        key=f"quiz_opt_{card['id']}_{o_idx}",
-                        width="stretch",
-                    ):
-                        is_right = o_idx == q_data["correct_index"]
-                        qs["selected"] = o_idx
-                        qs["answered"] = int(qs.get("answered", 0)) + 1
-                        new_completed = completed_n
-                        if is_right:
-                            qs["score"] = int(qs.get("score", 0)) + 1
-                            new_completed = completed_n + 1
-                            st.session_state["session_completed_count"] = new_completed
-                        st.session_state["quiz_state"] = qs
-                        _record_card_rating_with_undo(
-                            storage, state, lang_code, card["id"], "good" if is_right else "again"
-                        )
-                        _persist_resume_checkpoint(
-                            storage, state, lang_code, study_mode, act_mode,
-                            idx, card["id"], new_completed, len(session_cards),
-                        )
-                        st.rerun()
-                else:
-                    if o_idx == q_data["correct_index"]:
-                        st.success(f"✓ {letters[o_idx]}) {opt_txt}")
-                    elif o_idx == selected_opt:
-                        st.error(f"✗ {letters[o_idx]}) {opt_txt}")
-                    else:
-                        st.button(
-                            f"{letters[o_idx]}) {opt_txt}",
-                            key=f"quiz_opt_done_{card['id']}_{o_idx}",
-                            disabled=True,
-                            width="stretch",
-                        )
-
-        if selected_opt is not None:
-            details = extract_card_details(card, seed=appearance_seed)
-            if details["examples"]:
-                st.html(
-                    f'<div class="sh-example-box">{highlight_term_html(details["examples"][0], str(card.get("term") or ""))}</div>'
-                )
-            if st.button("Sonraki Soru →", type="primary", key="btn_quiz_next", width="stretch"):
-                qs["selected"] = None
-                st.session_state["quiz_state"] = qs
-                st.session_state["card_index"] = (idx + 1) % len(session_cards)
-                st.session_state["card_appearance_seed"] = appearance_seed + 1
-                st.rerun()
-
-        mount_flashcard_interactions(
-            term=str(card.get("term") or ""),
+        _render_quick_quiz_fragment(
+            pool_cards=session_cards,
+            entries_by_id=entries_by_id,
+            all_entries=entries,
+            filter_base_sig=quiz_filter_base_sig,
+            storage=storage,
+            state=state,
+            lang_code=lang_code,
             speech_locale=speech_locale,
-            speech_rate=speech_rate_val,
-            enable_shortcuts=False,
+            speech_rate_val=speech_rate_val,
         )
 
     # ------------------------------------------------------------------
@@ -2044,8 +2398,9 @@ def _render_library_and_decks(
         "again_hard": tr(ui_lang, "status_again_hard"),
         "good": tr(ui_lang, "status_good"),
     }
-    avail_pos = sorted({e.get("pos", "unspecified") for e in entries})
-    all_terms = sorted({e["term"] for e in entries if e.get("term")}, key=str.lower)
+    lib_mtime_sig = _vocab_mtime_signature(storage, lang_code)
+    avail_pos = _get_avail_pos_cached(str(BASE_DIR), lang_code, lib_mtime_sig)
+    all_terms = _get_sorted_terms_cached(str(BASE_DIR), lang_code, lib_mtime_sig)
     search_ph = "Kelime yazın..." if ui_lang == "tr" else "Type a word..."
 
     # Row 1: Autocomplete Word Search (overrides filters) + One-Click Show All
@@ -2101,14 +2456,20 @@ def _render_library_and_decks(
     if selected_lib_term:
         filtered = [e for e in entries if e["term"] == selected_lib_term]
     else:
-        filtered = _filter_vocab_entries(
-            entries=entries,
-            level_filter=sel_level,
-            group_filter=sel_group,
-            pos_filter=sel_pos,
-            rating_filter=rating_filter,
-            progress_map=progress_map,
+        static_filtered = _filter_vocab_static_cached(
+            str(BASE_DIR), lang_code, lib_mtime_sig, sel_level, sel_group, sel_pos
         )
+        if rating_filter == "ALL":
+            filtered = static_filtered
+        else:
+            filtered = _filter_vocab_entries(
+                entries=static_filtered,
+                level_filter="ALL",
+                group_filter="ALL",
+                pos_filter="ALL",
+                rating_filter=rating_filter,
+                progress_map=progress_map,
+            )
 
     st.caption(tr(ui_lang, "showing_rows", shown=len(filtered), total=len(entries), lang=lang_code))
 
@@ -3368,8 +3729,13 @@ def _render_auth_gate(
                             )
                             active_s = st.session_state["supabase_session"]
                             st.session_state["_logged_out_this_run"] = False
+                            st.session_state["user_id"] = active_s.user_id
+                            st.session_state["user_email"] = active_s.email
+                            st.session_state["is_authenticated"] = True
                             st.session_state["_pending_cookie_action"] = (
                                 "set",
+                                active_s.user_id,
+                                active_s.email,
                                 active_s.access_token,
                                 active_s.refresh_token,
                             )
@@ -3426,8 +3792,13 @@ def _render_auth_gate(
                                 base_reader, sb_client, reg_res.session, default_lang, ui_lang=ui_lang, is_new_signup=True
                             )
                             st.session_state["_logged_out_this_run"] = False
+                            st.session_state["user_id"] = reg_res.session.user_id
+                            st.session_state["user_email"] = reg_res.session.email
+                            st.session_state["is_authenticated"] = True
                             st.session_state["_pending_cookie_action"] = (
                                 "set",
+                                reg_res.session.user_id,
+                                reg_res.session.email,
                                 reg_res.session.access_token,
                                 reg_res.session.refresh_token,
                             )
@@ -3462,13 +3833,8 @@ def main() -> None:
     sb_client = SupabaseSyncClient(sb_config)
     st.session_state["_active_sb_client"] = sb_client
 
-    # Persistent browser cookie manager (keeps session open across F5 refreshes for 30 days)
-    cm = None
-    if stx is not None:
-        try:
-            cm = stx.CookieManager(key="sh_cookie_mgr")
-        except Exception:
-            cm = None
+    # 30-minute persistent browser cookie manager (keeps session open across F5 refreshes)
+    cm = get_cookie_manager()
     _flush_pending_cookie_action(cm)
 
     # Automatic password reset route when arriving via email recovery link
@@ -3482,26 +3848,9 @@ def main() -> None:
     languages = base_reader.load_languages()
     default_lang = "en" if "en" in languages else next(iter(languages.keys()))
 
+    # Auto-restore Supabase session from 30-minute cookie if session_state was reset by F5
+    restore_session_from_cookie(cm, sb_client, base_reader, default_lang)
     sb_session = st.session_state.get("supabase_session")
-    # Auto-restore Supabase session from cookies if session_state was reset by page refresh
-    if sb_session is None and not st.session_state.get("_logged_out_this_run") and sb_config.configured:
-        c_at, c_rt = _read_auth_cookies(cm)
-        if c_at or c_rt:
-            restored = sb_client.set_session(c_at, c_rt)
-            if restored.ok and restored.session:
-                sb_session = restored.session
-                if (restored.data or {}).get("refreshed"):
-                    st.session_state["_pending_cookie_action"] = (
-                        "set",
-                        restored.session.access_token,
-                        restored.session.refresh_token,
-                    )
-                _hydrate_cloud_state_for_session(
-                    base_reader, sb_client, restored.session, default_lang, ui_lang="tr"
-                )
-            else:
-                st.session_state["_pending_cookie_action"] = ("clear", "", "")
-                st.session_state["_logged_out_this_run"] = True
 
     # Mandatory Auth Gate: hide sidebar & main app completely until authenticated
     if sb_session is None:
@@ -3519,6 +3868,8 @@ def main() -> None:
             if sync_res.session.access_token != active_sess.access_token:
                 st.session_state["_pending_cookie_action"] = (
                     "set",
+                    sync_res.session.user_id,
+                    sync_res.session.email,
                     sync_res.session.access_token,
                     sync_res.session.refresh_token,
                 )
